@@ -17,7 +17,7 @@ import { DEFAULT_SCHEDULE, scheduleRecurrence } from "./schedules.js";
 import { createTaskSounds, TASK_SOUNDS_KEY } from "./task-sounds.js";
 import { trackTaskAttention, reconcileTaskCompletions, syncTaskAttention } from "./task-attention.js";
 import { addLiveRow, choiceOf, otherChoice, takeFollowUp, upsertBackgroundMessage, wakesAgent } from "./background-tasks.js";
-import { takeProse } from "./live-prose.js";
+import { heldProseEnd, takeProse } from "./live-prose.js";
 import { recordError } from "./diagnostics.js";
 import { writeClipboard } from "./clipboard.js";
 import { api, apiURL, storage, clientStorage, diagnosticStorage, instanceKey, isRemoteConnection, setFlatScope } from "./api";
@@ -3762,9 +3762,10 @@ async function syncMessages(tab, preserveLive = false) {
     tab.detail.origin = detail.origin;
     // Queue edits can arrive while an assistant reply is still streaming,
     // with thinking the store never holds. Keep the local copy only while the
-    // same turn runs remotely and it has all the prose the read has; a
-    // reconnect may have missed a start, a completion or part of the reply.
-    const prose = tab.detail.prose?.turn_id === detail.prose?.turn_id ? tab.detail.prose.end : 0;
+    // same turn runs remotely and it has all the prose the read has, counting
+    // deltas held while this read was out; a reconnect may have missed a
+    // start, a completion or part of the reply.
+    const prose = heldProseEnd(tab.detail.prose, tab.heldProse, detail.prose?.turn_id);
     const keepLive = preserveLive && tab.detail.running && detail.running &&
       lastTurn === detail.turns.at(-1)?.id && prose >= (detail.prose?.end || 0);
     tab.detail.session.queue_count = detail.session.queue_count;

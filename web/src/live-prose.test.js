@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { takeProse } from "./live-prose.js";
+import { takeProse, heldProseEnd } from "./live-prose.js";
 
 /* A delta says where it ends in its turn's prose; the part before is its
    start. Text is drawn only when it starts where the transcript stops. */
@@ -25,4 +25,28 @@ test("a new turn starts from nothing and an older one is ignored", () => {
   assert.equal(takeProse(at, 5, 6, "you"), null);
   assert.deepEqual(takeProse(at, 3, 40, "old"), { at, text: "" });
   assert.deepEqual(takeProse(null, 1, 2, "Hi"), { at: { turn_id: 1, end: 2 }, text: "Hi" });
+});
+
+/* A read taken while deltas were held keeps the local copy whenever those
+   deltas already cover what the read brought back. */
+test("deltas held while a read was out count toward what the window has", () => {
+  const at = { turn_id: 4, end: 100 };
+  const held = [
+    { turn_id: 4, end: 110, event: { text: "aaaaaaaaaa" } },
+    { turn_id: 4, end: 120, event: { text: "aaaaaaaaaa" } },
+    { turn_id: 4, end: 130, event: { text: "aaaaaaaaaa" } },
+  ];
+  // The read only reaches 120, which the held deltas already cover.
+  assert.equal(heldProseEnd(at, held, 4), 130);
+});
+
+test("a read ahead of even the held deltas is not covered", () => {
+  const at = { turn_id: 4, end: 100 };
+  const held = [{ turn_id: 4, end: 110, event: { text: "aaaaaaaaaa" } }];
+  assert.equal(heldProseEnd(at, held, 4), 110);
+});
+
+test("no held deltas falls back to the window's own position", () => {
+  assert.equal(heldProseEnd({ turn_id: 4, end: 100 }, [], 4), 100);
+  assert.equal(heldProseEnd({ turn_id: 4, end: 100 }, [], 5), 0);
 });

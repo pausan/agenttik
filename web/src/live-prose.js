@@ -14,3 +14,16 @@ export function takeProse(at, turn, end, text) {
   if (end <= have) return { at, text: "" };
   return { at: { turn_id: turn, end }, text: text.slice(have - start) };
 }
+
+/* heldProseEnd folds deltas held while a read was out into the window's
+   position, then says how much of `turn`'s prose the window has: 0 if it
+   never reached that turn. syncMessages compares this with a read's prose to
+   decide whether the held deltas already cover what the read brought back. */
+export function heldProseEnd(at, held, turn) {
+  for (const m of held || []) {
+    const step = takeProse(at, m.turn_id, m.end, m.event.text || "");
+    if (!step) break;
+    at = step.at;
+  }
+  return at && turn === at.turn_id ? at.end : 0;
+}

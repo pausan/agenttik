@@ -81,6 +81,15 @@ func (h *host) closeIfTaken() bool {
 	return true
 }
 
+// open reports whether input can still be written. A turn whose stdin is
+// closed can still run -- the CLI does not always exit on it -- but it takes
+// nothing more, so it must not offer to.
+func (h *host) open() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.closed
+}
+
 // took matches a prompt the CLI echoed back against the oldest one waiting,
 // and takes it off the list when it is that one. It reports whether a
 // follow-up was taken, which the turn's own prompt is not: its echo only

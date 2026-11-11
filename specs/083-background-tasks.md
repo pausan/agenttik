@@ -27,7 +27,9 @@ A reply that ends with background tasks still running leaves the turn open
 
 - Its done event carries an `agent.FollowUp`. The runner keeps it until the
   turn ends, and `GET /api/sessions/:id` reports `accepts_prompts`; so does
-  the stream on that done event.
+  the stream on that done event. A provider whose input has already closed
+  carries none, however much is still running: a turn that cannot be written
+  to must not invite prompts.
 - Send hands the prompt to the turn instead of refusing it, and answers with
   the running turn. Send now on a queued prompt does the same instead of
   cancelling the turn (Force send), and answers `joined` with the stored

@@ -474,7 +474,7 @@ func (p *streamParser) handleLine(line []byte, out chan<- agent.Event) {
 		// agent said it would wait for, so stdin stays open until a reply
 		// ends with none running and no prompt waiting. Meanwhile the turn
 		// takes the user's prompts.
-		if p.host != nil && (p.hasBackgroundTasks() || !p.host.closeIfTaken()) {
+		if p.host != nil && p.host.open() && (p.hasBackgroundTasks() || !p.host.closeIfTaken()) {
 			if p.followUp == nil {
 				p.followUp = agent.NewFollowUp(p.host.sendUser)
 			}

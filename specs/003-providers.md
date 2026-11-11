@@ -187,8 +187,10 @@ previous process left behind first, each with a synthetic message of its own
 and a result behind it, before it takes the prompt this turn wrote. A new
 process knows of no background task yet, so nothing else holds stdin open:
 closing it there leaves the turn running -- still replying, still starting
-work -- with no way to write to it for the rest of its life. The turn ends when
-the CLI exits; Stop kills the CLI and its tasks. Closing stdin earlier makes the
+work -- with no way to write to it for the rest of its life. Should a turn end
+up there anyway, its later replies offer no `FollowUp`: a turn whose stdin is
+closed takes nothing, whatever is running, and must not say otherwise. The turn
+ends when the CLI exits; Stop kills the CLI and its tasks. Closing stdin earlier makes the
 CLI kill the tasks and never wake the agent. A prompt written after the close
 is refused and starts the next turn.
 Each result's `usage` covers its own reply and is summed; `total_cost_usd` is

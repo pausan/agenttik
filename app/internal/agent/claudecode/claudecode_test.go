@@ -802,3 +802,52 @@ func TestWriteAgentsHoldsEveryMode(t *testing.T) {
 		t.Fatalf("agents file = %d modes, %q", len(got), data[:min(len(data), 120)])
 	}
 }
+
+// A reply that leaves nothing running closes stdin, but the CLI does not
+// always exit on it: a task it started as that reply ended, or a late
+// notification, wakes the agent again, and the turn runs on with background
+// work and no way back in. The turn must not offer to take prompts then --
+// every write to a closed stdin fails, and a prompt handed to it is lost.
+// Observed on 2026-11-11: the bar read "you can keep writing" for 20 minutes
+// while each prompt was rolled back.
+func TestParseStopsTakingPromptsOnceStdinIsClosed(t *testing.T) {
+	stdin := &pipe{}
+	p := streamParser{host: &host{w: stdin}, subagents: map[string]struct{}{}}
+	out := make(chan agent.Event, 32)
+	feed := func(lines ...string) {
+		for _, l := range lines {
+			p.handleLine([]byte(l), out)
+		}
+	}
+	done := func() agent.Event {
+		t.Helper()
+		for {
+			select {
+			case ev := <-out:
+				if ev.Type == agent.EventDone {
+					return ev
+				}
+			default:
+				t.Fatal("no done event")
+			}
+		}
+	}
+
+	// A reply that leaves nothing running: stdin closes, as it must for the
+	// CLI to exit, and the turn stops taking prompts.
+	feed(`{"type":"result","subtype":"success","total_cost_usd":0.1,"usage":{"input_tokens":10,"output_tokens":1}}`)
+	if ev := done(); ev.FollowUp != nil || !stdin.closed {
+		t.Fatalf("first reply: follow-up=%v closed=%v", ev.FollowUp != nil, stdin.closed)
+	}
+
+	// The CLI keeps going all the same and starts more background work.
+	feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1"}]}`,
+		`{"type":"result","subtype":"success","total_cost_usd":0.2,"usage":{"input_tokens":20,"output_tokens":2}}`)
+	ev := done()
+	if ev.FollowUp == nil {
+		return // The turn knows it is deaf.
+	}
+	// It does not: the prompt it promises to take is dropped on the floor.
+	err := ev.FollowUp.Send("status?")
+	t.Fatalf("a turn with closed stdin offered to take a prompt; writing it returned %v", err)
+}

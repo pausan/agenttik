@@ -17,6 +17,7 @@ import { DEFAULT_SCHEDULE, scheduleRecurrence } from "./schedules.js";
 import { createTaskSounds, TASK_SOUNDS_KEY } from "./task-sounds.js";
 import { trackTaskAttention, reconcileTaskCompletions, syncTaskAttention } from "./task-attention.js";
 import { addLiveRow, choiceOf, otherChoice, takeFollowUp, upsertBackgroundMessage, wakesAgent } from "./background-tasks.js";
+import { takeProse } from "./live-prose.js";
 import { recordError } from "./diagnostics.js";
 import { writeClipboard } from "./clipboard.js";
 import { api, apiURL, storage, clientStorage, diagnosticStorage, instanceKey, isRemoteConnection, setFlatScope } from "./api";
@@ -3602,7 +3603,7 @@ function onSessionEvent(tab, msg) {
       for (const id of [msg.replaces, msg.message?.id]) if (id) tab.takenFollowUps.add(id);
       break;
     case "text":
-      appendLive(tab, "assistant", ev.text);
+      appendProse(tab, msg);
       break;
     case "thinking":
       appendLive(tab, "thinking", ev.text);
@@ -3688,6 +3689,27 @@ function appendLive(tab, role, text) {
   tab.detail.messages.push({ role, content: text, created_at: Date.now(), streaming: true });
 }
 
+/* appendProse places a text delta by where it ends in the turn's prose. A
+   delta past a hole — the stream was dropped or replaced meanwhile — reads the
+   session again, which holds the reply so far. While a read is out, deltas
+   wait for it and are placed against what it brings. */
+function appendProse(tab, msg) {
+  const text = msg.event.text || "";
+  // A server too old to place its deltas.
+  if (!msg.end) return appendLive(tab, "assistant", text);
+  if (tab.heldProse) {
+    tab.heldProse.push(msg);
+    return;
+  }
+  const step = takeProse(tab.detail.prose, msg.turn_id, msg.end, text);
+  if (!step) {
+    syncMessages(tab, true);
+    return;
+  }
+  tab.detail.prose = step.at;
+  if (step.text) appendLive(tab, "assistant", step.text);
+}
+
 function endLive(tab) {
   const last = tab.detail.messages.at(-1);
   if (last && last.streaming) last.streaming = false;
@@ -3724,10 +3746,12 @@ function startLocal(tab, prompt, turn) {
 
 /* syncMessages replaces a tab's transcript with the stored one. Streamed
    messages are built locally and carry no ids; the stored rows do, which is
-   what makes a prompt editable. */
+   what makes a prompt editable. A running turn's reply comes as far as it has
+   streamed, so a read also repairs prose the stream lost. */
 async function syncMessages(tab, preserveLive = false) {
   const read = (tab.messagesRead || 0) + 1;
   tab.messagesRead = read;
+  tab.heldProse ??= [];
   const lastTurn = tab.detail.turns.at(-1)?.id;
   try {
     const detail = await api("GET", "/api/sessions/" + tab.sessionID);
@@ -3736,11 +3760,13 @@ async function syncMessages(tab, preserveLive = false) {
     tab.detail.queued = detail.queued;
     tab.detail.threads = detail.threads;
     tab.detail.origin = detail.origin;
-    // Queue edits can arrive while an assistant reply is still streaming
-    // and not yet persisted. Preserve it only if the same turn is still
-    // running remotely; a reconnect may have missed its start or completion.
+    // Queue edits can arrive while an assistant reply is still streaming,
+    // with thinking the store never holds. Keep the local copy only while the
+    // same turn runs remotely and it has all the prose the read has; a
+    // reconnect may have missed a start, a completion or part of the reply.
+    const prose = tab.detail.prose?.turn_id === detail.prose?.turn_id ? tab.detail.prose.end : 0;
     const keepLive = preserveLive && tab.detail.running && detail.running &&
-      lastTurn === detail.turns.at(-1)?.id;
+      lastTurn === detail.turns.at(-1)?.id && prose >= (detail.prose?.end || 0);
     tab.detail.session.queue_count = detail.session.queue_count;
     // A turn that ended on a provider being away leaves its prompt queued and
     // the task waiting, so the status comes back with the queue that explains
@@ -3754,6 +3780,7 @@ async function syncMessages(tab, preserveLive = false) {
     tab.detail.running_choice = detail.running_choice || null;
     if (keepLive) return;
     tab.detail.messages = detail.messages;
+    tab.detail.prose = detail.prose;
     tab.detail.turns = detail.turns;
     tab.detail.outputs = detail.outputs;
     if (!detail.running) {
@@ -3762,6 +3789,14 @@ async function syncMessages(tab, preserveLive = false) {
     }
   } catch {
     /* the transcript on screen is still the one the stream produced */
+  } finally {
+    // The latest read places what streamed while it was out; an older one
+    // leaves that to it.
+    if (read === tab.messagesRead) {
+      const held = tab.heldProse || [];
+      tab.heldProse = null;
+      for (const msg of held) appendProse(tab, msg);
+    }
   }
 }
 

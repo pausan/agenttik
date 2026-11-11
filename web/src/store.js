@@ -16,7 +16,7 @@ import { projectQueueAction } from "./project-queue.js";
 import { DEFAULT_SCHEDULE, scheduleRecurrence } from "./schedules.js";
 import { createTaskSounds, TASK_SOUNDS_KEY } from "./task-sounds.js";
 import { trackTaskAttention, reconcileTaskCompletions, syncTaskAttention } from "./task-attention.js";
-import { choiceOf, otherChoice, takeFollowUp, upsertBackgroundMessage, wakesAgent } from "./background-tasks.js";
+import { addLiveRow, choiceOf, otherChoice, takeFollowUp, upsertBackgroundMessage, wakesAgent } from "./background-tasks.js";
 import { recordError } from "./diagnostics.js";
 import { writeClipboard } from "./clipboard.js";
 import { api, apiURL, storage, clientStorage, diagnosticStorage, instanceKey, isRemoteConnection, setFlatScope } from "./api";
@@ -3518,17 +3518,20 @@ function onEvent(msg) {
   // A tool call waits on the user, or stopped waiting. Both topics carry it,
   // so it arrives twice; keyed by id, the repeat changes nothing.
   if (msg.event?.type === "approval") {
+    // A subagent asks while the main agent may still be writing; its reply
+    // goes on.
     const tab = sessionTarget(msg.session_id);
-    if (tab) endLive(tab);
+    if (tab && !msg.event.approval?.subagent) endLive(tab);
     addApproval(msg.session_id, { ...msg.event.approval, turn_id: msg.turn_id });
     return;
   }
   if (msg.event?.type === "approval_resolved") {
     removeApproval(msg.session_id, msg.event.approval?.id);
     const tab = sessionTarget(msg.session_id);
+    // The answer is stored as it comes, above any reply still being written
+    // (a subagent's request), so it is drawn there too.
     if (tab && msg.message && !tab.detail.messages.some((m) => m.id === msg.message.id)) {
-      endLive(tab);
-      tab.detail.messages.push(msg.message);
+      addLiveRow(tab.detail.messages, msg.message, true);
     }
     return;
   }
@@ -3605,8 +3608,10 @@ function onSessionEvent(tab, msg) {
       appendLive(tab, "thinking", ev.text);
       break;
     case "tool_use":
-      endLive(tab);
-      if (ev.tool) push(tab, "tool", `${ev.tool.name} ${ev.tool.input || ""}`);
+      // A subagent's call does not end the main agent's reply.
+      if (!ev.tool) endLive(tab);
+      else addLiveRow(tab.detail.messages, { role: "tool", content: `${ev.tool.name} ${ev.tool.input || ""}`,
+        created_at: Date.now() }, ev.tool.subagent);
       break;
     case "usage":
       // Codex also sends cumulative totals for the active turn. Keep them

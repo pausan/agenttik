@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { durationLabel, otherChoice, promptState, runningTaskCount, sameChoice, sameGroup, takeFollowUp, taskSeconds, upsertBackgroundMessage, waitingLabel, wakesAgent } from "./background-tasks.js";
+import { addLiveRow, durationLabel, otherChoice, promptState, runningTaskCount, sameChoice, sameGroup, takeFollowUp, taskSeconds, upsertBackgroundMessage, waitingLabel, wakesAgent } from "./background-tasks.js";
 
 test("a task starts after current prose and updates without moving or splitting later prose", () => {
   const before = { role: "assistant", content: "Starting tests", streaming: true };
@@ -12,6 +12,17 @@ test("a task starts after current prose and updates without moving or splitting 
   upsertBackgroundMessage(messages, { id: 2, role: "background", content: "completed" });
   assert.deepEqual(messages.map((m) => m.content), ["Starting tests", "completed", "Read files", "Checking files"]);
   assert.equal(after.streaming, true);
+});
+
+test("a subagent's row goes above the streaming reply, which goes on as one bubble", () => {
+  const reply = { role: "assistant", content: "```a", streaming: true };
+  const messages = [reply];
+  addLiveRow(messages, { role: "tool", content: "Bash ls" }, true);
+  assert.equal(reply.streaming, true);
+  assert.equal(messages.at(-1), reply);
+  addLiveRow(messages, { role: "tool", content: "Read file" }, false);
+  assert.equal(reply.streaming, false);
+  assert.deepEqual(messages.map((m) => m.content), ["Bash ls", "```a", "Read file"]);
 });
 
 test("repeated events after a reload update the saved row without duplicating it", () => {

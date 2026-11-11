@@ -70,8 +70,15 @@ A reply that ends with background tasks still running leaves the turn open
   row stays in the queue, and a stored unprocessed prompt stays in the
   transcript. `POST /api/sessions/:id/messages` then answers 202 with the
   queue, as the queue endpoint does, and the window shows the prompt there
-  instead of as a sent one; the other senders answer 409. The project's
-  dispatcher leaves the row alone on it, as it does on a busy session.
+  instead of as a sent one; the other senders answer 409. A prompt typed into
+  the session, newly queued this way, runs as soon as the turn ends, as
+  ForceQueued's prompt does, rather than waiting for the project's queue to
+  reach it: a paused queue or another session busy in the project must not
+  hold a prompt its own turn already refused. It falls back to that ordering
+  only when the session already has a forced prompt pending. A prompt that was
+  already queued, or already stored unprocessed, needs no such push: it is
+  already waiting as itself, for Send, Enqueue or the project's queue to reach
+  it as usual.
 - An accepted prompt is stored before the provider is handed it, as a user
   message without a turn: if the agent is replying, the CLI holds it until
   that reply ends, and only the store would otherwise remember it.

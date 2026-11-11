@@ -693,3 +693,65 @@ func TestPromptRefusedByATurnThatGoesOnIsKept(t *testing.T) {
 	}
 	t.Fatalf("the prompt was dropped: queue=%d, messages=%q", len(queued), roles(t, st, sess.ID))
 }
+
+// A prompt kept by keepRefused must not wait behind the project's ordering:
+// it already missed the turn it was meant for once, and a paused queue or
+// another busy session in the project could otherwise hold it indefinitely.
+// It runs as soon as its own turn ends, the same way a forced prompt does.
+func TestKeptPromptRunsWhenItsTurnEndsEvenWithTheQueuePaused(t *testing.T) {
+	defer func(d time.Duration) { forceWait = d }(forceWait)
+	forceWait = 200 * time.Millisecond
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	if _, err := r.Send(sess.ID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()}
+	waitFor(t, func() bool { return r.AcceptsPrompts(sess.ID) }, "the turn to take prompts")
+
+	// Nothing should be able to dispatch this prompt through the ordinary
+	// queue: it is paused, so only the forced path can run it.
+	if err := r.SetProjectQueuePaused(sess.ProjectID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stdin is closed, but the turn goes on: its background work still runs.
+	p.refuse.Store(true)
+
+	done := make(chan error, 1)
+	go func() { _, err := r.Send(sess.ID, "status?"); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrPromptKept) {
+			t.Fatalf("Send returned %v, want ErrPromptKept", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Send is still waiting on a turn that is not ending")
+	}
+	if !r.Running(sess.ID) {
+		t.Fatal("the turn ended; this test is about one that does not")
+	}
+	queued, err := st.ListQueuedMessages(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queued) != 1 || queued[0].Prompt != "status?" {
+		t.Fatalf("queued = %+v, want the kept prompt alone", queued)
+	}
+
+	// The turn ends; the kept prompt must run despite the paused queue.
+	close(p.events)
+	waitFor(t, func() bool {
+		for _, m := range mustMessages(t, st, sess.ID) {
+			if m.Content == "status?" && m.TurnID != 0 {
+				return true
+			}
+		}
+		return false
+	}, "the kept prompt to run once the turn ended")
+
+	waitFor(t, func() bool {
+		q, _ := st.ListQueuedMessages(sess.ID)
+		return len(q) == 0
+	}, "the kept prompt's row to go")
+}

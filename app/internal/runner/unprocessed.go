@@ -35,7 +35,7 @@ func (r *Runner) QueueUnprocessed(sessionID string, messageID int64) ([]store.Qu
 	if err != nil {
 		return nil, err
 	}
-	sess, err := r.enqueue(sessionID, message.Content, messageID)
+	sess, _, err := r.enqueue(sessionID, message.Content, messageID)
 	if err != nil {
 		return nil, err
 	}

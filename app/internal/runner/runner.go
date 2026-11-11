@@ -510,15 +510,38 @@ func (r *Runner) send(queued store.QueuedMessage, stored int64, anyChoice bool) 
 // stored prompt is still in the transcript as one the agent never processed;
 // only a prompt typed straight into the session has nothing of its own left,
 // since handing it over deleted the message it was stored as.
+//
+// It runs the prompt when the turn ends rather than waiting for the project's
+// queue to reach it, as ForceQueued does: a paused queue or another session
+// busy in the same project must not hold a prompt its own turn already
+// refused. A forced prompt already pending for the session is left alone, and
+// this one waits in the queue behind it instead.
 func (r *Runner) keepRefused(queued store.QueuedMessage, stored int64) error {
 	if queued.ID != 0 || stored != 0 {
 		return nil
 	}
-	sess, err := r.enqueue(queued.SessionID, queued.Prompt, 0)
+	sess, queuedID, err := r.enqueue(queued.SessionID, queued.Prompt, 0)
 	if err != nil {
 		return err
 	}
-	r.schedule(sess.ProjectID)
+	r.mu.Lock()
+	if _, pending := r.forced[sess.ID]; pending {
+		r.mu.Unlock()
+		r.schedule(sess.ProjectID)
+		return nil
+	}
+	done := make(chan error, 1)
+	_, running := r.active[sess.ID]
+	if running {
+		r.forced[sess.ID] = forcedPrompt{id: queuedID, done: done}
+	}
+	r.mu.Unlock()
+	if !running {
+		// The turn that refused it is already gone, so nothing of this
+		// session's own is in the way: start it here instead of waiting for a
+		// turn that is not coming.
+		go r.runForced(sess.ProjectID, queuedID, done)
+	}
 	return nil
 }
 
@@ -742,7 +765,7 @@ func (r *Runner) sendDuringTransferLock(queued store.QueuedMessage, stored int64
 // scheduler picked up straight away is already gone from that list and the
 // transcript never draws it as queued.
 func (r *Runner) Enqueue(sessionID, prompt string) ([]store.QueuedMessage, error) {
-	sess, err := r.enqueue(sessionID, prompt, 0)
+	sess, _, err := r.enqueue(sessionID, prompt, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -754,10 +777,12 @@ func (r *Runner) Enqueue(sessionID, prompt string) ([]store.QueuedMessage, error
 // while holding the transfer lock, then dispatch after releasing that lock.
 // stored is a prompt the transcript holds already, one the agent never
 // processed, which leaves the transcript for the queue; 0 for a new one.
-func (r *Runner) enqueue(sessionID, prompt string, stored int64) (*store.Session, error) {
-	sess, err := r.store.GetSession(sessionID)
+// queuedID is the new row's id, for a caller that wants to run it ahead of
+// its place in the queue; 0 when stored is set, since that row is never one.
+func (r *Runner) enqueue(sessionID, prompt string, stored int64) (sess *store.Session, queuedID int64, err error) {
+	sess, err = r.store.GetSession(sessionID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// Claimed here rather than when the prompt finally runs: a queued prompt
 	// is already the conversation's first, and what it will be given is worth
@@ -768,19 +793,23 @@ func (r *Runner) enqueue(sessionID, prompt string, stored int64) (*store.Session
 	if stored != 0 {
 		err = r.queueStored(sess, stored)
 	} else {
-		_, err = r.store.EnqueueMessage(sessionID, prompt, sess.Provider, sess.AccountID, sess.Model, sess.Effort)
+		var v *store.QueuedMessage
+		v, err = r.store.EnqueueMessage(sessionID, prompt, sess.Provider, sess.AccountID, sess.Model, sess.Effort)
+		if err == nil {
+			queuedID = v.ID
+		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if err := r.unarchiveTask(sess); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// A queued prompt may wait behind another session for a while. Name its
 	// session after the queue row exists, so the title is never ahead of the
 	// user's accepted prompt.
 	r.nameTask(sess, prompt)
-	return sess, nil
+	return sess, queuedID, nil
 }
 
 // Accepted prompts reopen their task before it runs or waits in the queue.

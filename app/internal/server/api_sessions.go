@@ -147,6 +147,9 @@ type sessionDetail struct {
 	// RunningChoice is what the running turn runs on, and so the only choice
 	// it takes prompts on: the window asks before sending on another.
 	RunningChoice *runner.Choice `json:"running_choice,omitempty"`
+	// Prose is where the running turn's streamed prose ends. Messages end
+	// with the part of it not stored yet, marked streaming.
+	Prose *runner.Prose `json:"prose,omitempty"`
 
 	// Queued are the prompts waiting their turn, oldest first. The transcript
 	// draws them under the messages so a queued prompt is visible.
@@ -178,7 +181,7 @@ func (s *Server) getSession(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	messages, err := s.store.ListMessages(id)
+	messages, prose, err := s.runner.Transcript(id)
 	if err != nil {
 		return err
 	}
@@ -201,11 +204,11 @@ func (s *Server) getSession(c *fiber.Ctx) error {
 	return c.JSON(sessionDetail{Session: sess, Messages: messages,
 		Turns: turns, Stats: stats, Running: s.runner.Running(id),
 		AcceptsPrompts: s.runner.AcceptsPrompts(id), PendingFollowUps: pendingIDs(s.runner.PendingFollowUps(id)),
-		RunningChoice: s.runner.RunningChoice(id),
-		Queued:        queued,
-		Background:    s.runner.BackgroundTasks(id),
-		Outputs:       turnOutputs(sess.ProjectPath, turns, messages),
-		Threads:       threads, Origin: s.origin(sess)})
+		RunningChoice: s.runner.RunningChoice(id), Prose: prose,
+		Queued:     queued,
+		Background: s.runner.BackgroundTasks(id),
+		Outputs:    turnOutputs(sess.ProjectPath, turns, messages),
+		Threads:    threads, Origin: s.origin(sess)})
 }
 
 // updateSession changes the model, effort or title mid-session.

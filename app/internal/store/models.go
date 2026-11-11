@@ -340,6 +340,9 @@ type Message struct {
 	Role      string `json:"role"`
 	Content   string `json:"content"`
 	CreatedAt int64  `json:"created_at"`
+	// Streaming marks the reply a running turn has not stored yet. Such a row
+	// has no id: it only exists in a session read. See specs/014-transcript-messages.md.
+	Streaming bool `json:"streaming,omitempty"`
 }
 
 // Stats aggregates turns: every turn in a session, or every turn of every

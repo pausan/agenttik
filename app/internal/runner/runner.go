@@ -75,6 +75,10 @@ type Event struct {
 	AcceptsPrompts bool `json:"accepts_prompts,omitempty"`
 	// BackgroundTasks is set on session_background: how many tasks still run.
 	BackgroundTasks int `json:"background_tasks,omitempty"`
+	// End is set on text events: where the delta ends in all the prose the
+	// turn has streamed, in UTF-16 units. A window that finds a delta
+	// starting past what it holds has missed some, and reads the session.
+	End int `json:"end,omitempty"`
 }
 
 // activeTurn is a turn in flight. It carries the project so scanning for
@@ -105,6 +109,44 @@ type openTurn struct {
 	// waiting behind.
 	pending  []int64
 	released chan struct{} // closed once the turn has ended
+
+	prose liveProse
+}
+
+// liveProse is the reply a turn has streamed and not stored yet. The turn's
+// loop writes it and a session read takes it, together with the stored
+// messages and under the same lock, so a read finds the reply in one or the
+// other, never in both or neither.
+type liveProse struct {
+	mu   sync.Mutex
+	text strings.Builder
+	// end is how much prose the turn has streamed, stored or not, in UTF-16
+	// units: the length a browser gives the same string.
+	end int
+}
+
+// add appends a delta and returns where the turn's prose now ends.
+func (p *liveProse) add(delta string) int {
+	n := 0
+	for _, c := range delta {
+		n++
+		if c >= 0x10000 {
+			n++ // a surrogate pair in UTF-16
+		}
+	}
+	p.mu.Lock()
+	p.text.WriteString(delta)
+	p.end += n
+	end := p.end
+	p.mu.Unlock()
+	return end
+}
+
+// Prose is where a running turn's streamed prose ends, so a window can tell
+// which text deltas a session read already holds.
+type Prose struct {
+	TurnID int64 `json:"turn_id"`
+	End    int   `json:"end"`
 }
 
 type Runner struct {
@@ -421,6 +463,34 @@ func (r *Runner) PendingFollowUps(sessionID string) []int64 {
 	active.open.mu.Lock()
 	defer active.open.mu.Unlock()
 	return slices.Clone(active.open.pending)
+}
+
+// Transcript is the session's stored messages, followed by the reply its
+// running turn has streamed and not stored yet, and where that turn's prose
+// ends. Prose is nil when no turn runs.
+func (r *Runner) Transcript(sessionID string) ([]store.Message, *Prose, error) {
+	r.mu.Lock()
+	active, ok := r.active[sessionID]
+	r.mu.Unlock()
+	if !ok {
+		messages, err := r.store.ListMessages(sessionID)
+		return messages, nil, err
+	}
+	active.open.mu.Lock()
+	turnID := active.open.turn.ID
+	active.open.mu.Unlock()
+	live := &active.open.prose
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	messages, err := r.store.ListMessages(sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if live.text.Len() > 0 {
+		messages = append(messages, store.Message{SessionID: sessionID, TurnID: turnID,
+			Role: store.RoleAssistant, Content: live.text.String(), CreatedAt: time.Now().UnixMilli(), Streaming: true})
+	}
+	return messages, &Prose{TurnID: turnID, End: live.end}, nil
 }
 
 // BackgroundTasks lists what the session's running turn has left working,
@@ -1182,7 +1252,7 @@ func (r *Runner) background(work func()) {
 func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.QueuedMessage, open *openTurn, events <-chan agent.Event, release func()) {
 	defer release()
 
-	var text strings.Builder
+	live := &open.prose
 	var failure string
 	// produced is whether the turn got anywhere before it ended: a word of
 	// prose, a tool call, a background task, or tokens the provider charged
@@ -1207,11 +1277,13 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 	// main agent's reply, which must stay one message. Their rows are stored
 	// as they come, so they land above the reply that was being written.
 	flushText := func() {
-		if text.Len() == 0 {
+		live.mu.Lock()
+		defer live.mu.Unlock()
+		if live.text.Len() == 0 {
 			return
 		}
-		r.store.AddMessage(sess.ID, turn.ID, store.RoleAssistant, text.String())
-		text.Reset()
+		r.store.AddMessage(sess.ID, turn.ID, store.RoleAssistant, live.text.String())
+		live.text.Reset()
 		produced = true
 	}
 
@@ -1249,6 +1321,7 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 	for ev := range events {
 		var message *store.Message
 		var replaces int64
+		var end int
 		switch ev.Type {
 		case agent.EventSessionStarted:
 			if ev.ProviderSessionID != "" && ev.ProviderSessionID != sess.ProviderSessionID {
@@ -1256,7 +1329,7 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 				sess.ProviderSessionID = ev.ProviderSessionID
 			}
 		case agent.EventText:
-			text.WriteString(ev.Text)
+			end = live.add(ev.Text)
 		case agent.EventToolUse:
 			if ev.Tool == nil || !ev.Tool.Subagent {
 				flushText()
@@ -1382,7 +1455,7 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 			r.mu.Unlock()
 		}
 		out := Event{SessionID: sess.ID, ProjectID: sess.ProjectID, TurnID: turn.ID, Event: ev, Message: message,
-			Replaces: replaces, AcceptsPrompts: ev.FollowUp != nil}
+			Replaces: replaces, AcceptsPrompts: ev.FollowUp != nil, End: end}
 		r.hub.Publish(sess.ID, out)
 		if ev.Type == agent.EventBackground || ev.Type == agent.EventDone {
 			if tasks, accepts := r.BackgroundWork(sess.ID); tasks != shownTasks || accepts != shownAccepts {

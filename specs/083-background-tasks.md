@@ -129,9 +129,17 @@ A reply that ends with background tasks still running leaves the turn open
   background tasks or not. A turn still replying is busy, and refuses at once.
 - The prompt bar's Send stays enabled, and the progress line says how many
   tasks are running, and whether the agent is replying or waiting. A
-  background subagent keeps calling tools while the agent waits; those calls
-  are marked `subagent` and do not count as the agent replying. Stop still
-  kills the CLI and its tasks.
+  background subagent keeps calling tools and asking for approvals while the
+  agent waits or writes; the CLI interleaves those lines with the main
+  agent's reply. Its tool calls (`parent_tool_use_id` set) and requests
+  (`agent_id` set on `can_use_tool`) are marked `subagent`. They do not count
+  as the agent replying and do not end the reply being written: the runner
+  stores their rows as they come and the reply as one message when it ends,
+  so they sit above it, and the browser draws them above the streaming
+  bubble, which goes on growing. A resolved request's row goes there too.
+  Live and reloaded transcripts read the same. A new background task still
+  ends the reply, since its first report does not say who started it. Stop
+  still kills the CLI and its tasks.
 - Task rows, in the sidebar and on the project page's Tasks tab, show a
   layers icon and the number of tasks still running; the tooltip adds "you can
   keep writing" while the turn takes prompts. The project listing and

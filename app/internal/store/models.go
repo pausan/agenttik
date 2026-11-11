@@ -341,7 +341,7 @@ type Message struct {
 	Content   string `json:"content"`
 	CreatedAt int64  `json:"created_at"`
 	// Streaming marks the reply a running turn has not stored yet. Such a row
-	// has no id: it only exists in a session read. See specs/014-transcript-messages.md.
+	// has no id: it only exists in a session read. See specs/004-ui.md, Live updates.
 	Streaming bool `json:"streaming,omitempty"`
 }
 

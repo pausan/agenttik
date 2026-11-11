@@ -1,7 +1,7 @@
 /* Streamed prose is placed by position. Every text delta says where it ends in
    its turn's prose, in UTF-16 units, and the window keeps how far it holds
    that prose as `{ turn_id, end }`. A session read hands back the same pair.
-   See specs/014-transcript-messages.md.
+   See specs/004-ui.md, Live updates.
 
    takeProse returns the part of a delta to draw and the position after it:
    "" when the transcript holds it all already, and null when prose before it

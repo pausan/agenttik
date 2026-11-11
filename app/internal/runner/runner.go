@@ -22,7 +22,11 @@ import (
 )
 
 var (
-	ErrBusy            = errors.New("session already has a turn running")
+	ErrBusy = errors.New("session already has a turn running")
+	// ErrPromptKept says a running turn would not take a prompt and did not
+	// end for it either, so the prompt is left waiting -- in the queue, or
+	// where it already was -- rather than lost. See send and keepRefused.
+	ErrPromptKept      = errors.New("the running turn did not take this prompt; it is still waiting")
 	ErrNotRunning      = errors.New("session has no running turn")
 	ErrForcePending    = errors.New("session already has a forced prompt pending")
 	ErrUnknownProvider = errors.New("unknown provider")
@@ -476,7 +480,14 @@ func (r *Runner) send(queued store.QueuedMessage, stored int64, anyChoice bool) 
 	if joined != nil {
 		return turn, joined, nil
 	}
-	if ending != nil {
+	// A turn that refuses a prompt is normally a turn winding down, so the
+	// prompt waits for it and starts the next one. It is not always: a turn
+	// whose input has closed can still run for as long as its background work
+	// does, and then nothing is ever written to it again. Waiting out
+	// forceWait and reporting the session busy would drop the prompt on the
+	// floor, so it goes to the queue instead and runs when the turn ends.
+	refused := ending != nil
+	if refused {
 		select {
 		case <-ending:
 		case <-time.After(forceWait):
@@ -485,7 +496,30 @@ func (r *Runner) send(queued store.QueuedMessage, stored int64, anyChoice bool) 
 	r.transfer.RLock()
 	defer r.transfer.RUnlock()
 	turn, err = r.sendDuringTransferLock(queued, stored)
+	if refused && errors.Is(err, ErrBusy) {
+		if err := r.keepRefused(queued, stored); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, ErrPromptKept
+	}
 	return turn, nil, err
+}
+
+// keepRefused puts a prompt the running turn would not take, and did not end
+// for, somewhere it can still be seen. A queued row was never removed and a
+// stored prompt is still in the transcript as one the agent never processed;
+// only a prompt typed straight into the session has nothing of its own left,
+// since handing it over deleted the message it was stored as.
+func (r *Runner) keepRefused(queued store.QueuedMessage, stored int64) error {
+	if queued.ID != 0 || stored != 0 {
+		return nil
+	}
+	sess, err := r.enqueue(queued.SessionID, queued.Prompt, 0)
+	if err != nil {
+		return err
+	}
+	r.schedule(sess.ProjectID)
+	return nil
 }
 
 // WithIdleProject prevents new turns and clock fires while project data moves.
@@ -1010,7 +1044,9 @@ func (r *Runner) dispatch(projectID int64) {
 	// new row, so this one is dropped either way: what is removed here is the
 	// row that was claimed, not the prompt.
 	if _, err := r.sendQueued(queued); err != nil {
-		if err == ErrBusy {
+		// Both leave the row where it is: the prompt has not run, so removing
+		// it below would throw it away.
+		if err == ErrBusy || errors.Is(err, ErrPromptKept) {
 			return
 		}
 		if !errors.Is(err, ErrProviderAway) && sess.ScheduleID != 0 {

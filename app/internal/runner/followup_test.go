@@ -639,3 +639,57 @@ func TestSendNowHandsOverTheRowAsItStands(t *testing.T) {
 	close(p.events)
 	waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
 }
+
+// A turn whose provider refuses a follow-up is not always a turn that is
+// ending. Claude Code closes its stdin at a reply that leaves no background
+// task running, and the CLI then keeps working all the same -- a task started
+// as that reply ended, or a late notification, wakes the agent again. The turn
+// runs on for as long as that work does, and every prompt written to it fails.
+// The user's prompt must survive that: it waits in the queue for the turn to
+// end. Observed on 2026-11-11, where it was dropped instead.
+func TestPromptRefusedByATurnThatGoesOnIsKept(t *testing.T) {
+	defer func(d time.Duration) { forceWait = d }(forceWait)
+	forceWait = 200 * time.Millisecond
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	if _, err := r.Send(sess.ID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()}
+	waitFor(t, func() bool { return r.AcceptsPrompts(sess.ID) }, "the turn to take prompts")
+
+	// Stdin is closed, but the turn goes on: its background work still runs.
+	p.refuse.Store(true)
+	defer close(p.events)
+
+	done := make(chan error, 1)
+	go func() { _, err := r.Send(sess.ID, "status?"); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Logf("Send reported %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Send is still waiting on a turn that is not ending")
+	}
+	if !r.Running(sess.ID) {
+		t.Fatal("the turn ended; this test is about one that does not")
+	}
+	// The prompt is somewhere the user can still see it: waiting in the
+	// queue, or stored in the transcript as one the agent never processed.
+	queued, err := st.ListQueuedMessages(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range queued {
+		if q.Prompt == "status?" {
+			return
+		}
+	}
+	for _, m := range mustMessages(t, st, sess.ID) {
+		if m.Content == "status?" {
+			return
+		}
+	}
+	t.Fatalf("the prompt was dropped: queue=%d, messages=%q", len(queued), roles(t, st, sess.ID))
+}

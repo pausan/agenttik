@@ -3885,6 +3885,21 @@ export async function send(prompt, onMismatch = "") {
 
   try {
     const turn = await api("POST", `/api/sessions/${tab.sessionID}/messages`, { prompt, on_mismatch: onMismatch });
+    // The running turn would not take it and did not end for it either, so it
+    // is waiting in the queue instead of being lost (specs/083). The answer is
+    // the queue, not a turn: show the prompt where it actually is.
+    if (turn?.queued) {
+      const at = tab.detail.messages.indexOf(echo);
+      if (at >= 0) tab.detail.messages.splice(at, 1);
+      tab.detail.queued = turn.queued;
+      tab.detail.session.queue_count = turn.queue_count;
+      tab.detail.session.done_at = 0;
+      tab.detail.running = wasRunning;
+      refreshSessions();
+      refreshProjects();
+      reloadProjects();
+      return;
+    }
     // Answered with the turn already running: the prompt joined it, and
     // waits there until the agent starts on it (specs/083).
     if (wasRunning && tab.detail.turns.some((t) => t.id === turn.id)) {

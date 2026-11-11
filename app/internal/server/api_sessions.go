@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -413,6 +414,17 @@ func (s *Server) postMessage(c *fiber.Ctx) error {
 		return err
 	}
 	turn, err := s.runner.SendWith(c.Params("id"), body.Prompt, mismatch)
+	// The running turn would not take it and did not end for it, so it is
+	// waiting in the queue instead of being lost. Answered as the queue
+	// endpoint answers, so the window shows it where it actually is.
+	if errors.Is(err, runner.ErrPromptKept) {
+		queued, err := s.store.ListQueuedMessages(c.Params("id"))
+		if err != nil {
+			return err
+		}
+		s.sessionQueueChanged(c.Params("id"))
+		return c.Status(fiber.StatusAccepted).JSON(fiber.Map{"queued": queued, "queue_count": len(queued)})
+	}
 	if err != nil {
 		return err
 	}

@@ -564,6 +564,8 @@ func errorHandler(c *fiber.Ctx, err error) error {
 		code = fiber.StatusConflict
 	case errors.Is(err, runner.ErrNotUnprocessed):
 		code = fiber.StatusConflict
+	case errors.Is(err, runner.ErrPromptKept):
+		code = fiber.StatusConflict
 	case errors.Is(err, runner.ErrApprovalGone):
 		code = fiber.StatusConflict
 	case errors.Is(err, runner.ErrBadReply):

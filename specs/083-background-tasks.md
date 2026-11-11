@@ -61,6 +61,17 @@ A reply that ends with background tasks still running leaves the turn open
   dialog is open, the answer has no turn to join or stop: Send starts a turn
   on the task's choice, and Send now on the prompt's saved one, which is the
   model each was meant for.
+- A provider that refuses the prompt is normally a turn winding down, so the
+  prompt waits out `forceWait` for it and starts the next turn. A turn whose
+  input has closed can run on for as long as its background work does, though,
+  and then nothing is ever written to it again. Rather than report the session
+  busy and drop the prompt, the runner leaves it waiting and answers
+  `ErrPromptKept`: a prompt typed into the session goes to the queue, a queued
+  row stays in the queue, and a stored unprocessed prompt stays in the
+  transcript. `POST /api/sessions/:id/messages` then answers 202 with the
+  queue, as the queue endpoint does, and the window shows the prompt there
+  instead of as a sent one; the other senders answer 409. The project's
+  dispatcher leaves the row alone on it, as it does on a busy session.
 - An accepted prompt is stored before the provider is handed it, as a user
   message without a turn: if the agent is replying, the CLI holds it until
   that reply ends, and only the store would otherwise remember it.

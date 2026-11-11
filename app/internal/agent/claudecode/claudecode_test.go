@@ -416,8 +416,8 @@ func TestParseTakesFollowUpsWhileTasksRun(t *testing.T) {
 	if got := feed(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{}}]}}`); len(got) != 1 || got[0].Tool.Subagent {
 		t.Fatalf("main agent tool call = %+v", got)
 	}
-	// The first prompt's echo is not a follow-up.
-	if got := feed(`{"type":"user","message":{"role":"user","content":"build it"},"isReplay":true}`); len(got) != 0 {
+	// The first prompt's echo is the turn starting, not a follow-up.
+	if got := feed(firstEcho("build it")); len(got) != 0 {
 		t.Fatalf("first echo = %+v", got)
 	}
 	done := last(feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1"}]}`,
@@ -657,19 +657,55 @@ func TestParseReportsBackgroundTasks(t *testing.T) {
 	}
 }
 
-// A plain reply ends the turn whether or not the CLI echoed the first prompt:
-// the reply is proof enough it was taken.
-func TestPlainReplyClosesWithoutAnEcho(t *testing.T) {
+// firstEcho is the CLI replaying the turn's own prompt, which is the whole
+// line sendPrompt wrote: the guidance and the prompt.
+func firstEcho(prompt string) string {
+	line, err := json.Marshal(map[string]any{
+		"type":     "user",
+		"message":  map[string]any{"role": "user", "content": backgroundTaskGuidance + "\n\n" + prompt},
+		"isReplay": true,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(line)
+}
+
+// A plain reply ends the turn, but only once the CLI has taken the turn's own
+// prompt. On a resumed conversation the first replies are to the task
+// notifications the previous process left behind -- each a result of its own,
+// carrying a synthetic message -- and stdin must survive them: closing it
+// there leaves the turn running, starting work, and unable to hear anything.
+// Seen in the field on 2026-11-11, where a turn stayed deaf for 45 minutes.
+func TestPlainReplyClosesOnlyOnceItsPromptIsTaken(t *testing.T) {
 	stdin := &pipe{}
 	h := &host{w: stdin}
 	if err := h.sendPrompt("hi"); err != nil {
 		t.Fatal(err)
 	}
 	p := streamParser{host: h, subagents: map[string]struct{}{}}
-	out := make(chan agent.Event, 4)
-	p.handleLine([]byte(`{"type":"result","subtype":"success","usage":{}}`), out)
-	if done := <-out; !stdin.closed || done.FollowUp != nil {
-		t.Fatalf("a plain reply with no echo: closed=%v followUp=%v", stdin.closed, done.FollowUp != nil)
+	out := make(chan agent.Event, 8)
+	feed := func(line string) agent.Event {
+		t.Helper()
+		p.handleLine([]byte(line), out)
+		var last agent.Event
+		for len(out) > 0 {
+			last = <-out
+		}
+		return last
+	}
+
+	// The notification's reply, before our prompt has been taken.
+	if done := feed(`{"type":"result","subtype":"success","usage":{}}`); stdin.closed || done.FollowUp == nil {
+		t.Fatalf("a reply that was not to this turn's prompt: closed=%v followUp=%v",
+			stdin.closed, done.FollowUp != nil)
+	}
+	// The CLI takes our prompt, and its reply ends the turn.
+	if got := feed(firstEcho("hi")); got.Type == agent.EventFollowUp {
+		t.Fatal("the turn's own prompt was reported as a follow-up")
+	}
+	if done := feed(`{"type":"result","subtype":"success","usage":{}}`); !stdin.closed || done.FollowUp != nil {
+		t.Fatalf("reply to our own prompt: closed=%v followUp=%v", stdin.closed, done.FollowUp != nil)
 	}
 }
 
@@ -692,6 +728,10 @@ func TestOnlyAWrittenFollowUpsEchoIsTaken(t *testing.T) {
 		}
 		return got
 	}
+	// The CLI takes the turn's own prompt first, as it always does.
+	if got := feed(firstEcho("build it")); len(got) != 0 {
+		t.Fatalf("first echo = %+v", got)
+	}
 	feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1"}]}`)
 	done := feed(`{"type":"result","subtype":"success","usage":{}}`)
 	if len(done) != 1 || done[0].FollowUp == nil {
@@ -708,7 +748,7 @@ func TestOnlyAWrittenFollowUpsEchoIsTaken(t *testing.T) {
 	}
 	// Said in the log, without the prompt's text, for a CLI that changed
 	// how it echoes.
-	if line := logged.String(); !strings.Contains(line, "an echo of 14 bytes is not the oldest follow-up waiting (8 bytes, 1 waiting)") {
+	if line := logged.String(); !strings.Contains(line, "an echo of 14 bytes is not the oldest prompt waiting (8 bytes, 1 waiting)") {
 		t.Fatalf("log = %q", line)
 	}
 	feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`)

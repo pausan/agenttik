@@ -170,19 +170,25 @@ event carries a `FollowUp`, which writes each prompt to stdin as another user
 line. The CLI answers input in the order it arrives, queuing a prompt written
 while it replies, and each input gets its own `init` … `result`.
 `--replay-user-messages` echoes every prompt as the CLI starts on it. The host
-keeps the follow-ups it wrote, oldest first, as written; an echo whose text is
-the oldest one becomes `follow_up` and takes it off the list. Any other echo
-changes nothing: the first prompt's, which carries agenttik's guidance in
-front, or one the CLI adds. One that arrives while a follow-up waits is logged,
-with sizes only, since a CLI that changed how it echoes would leave every
-follow-up untaken and its turn open until Stop. A multi-line follow-up with an
-attached image, whose reference becomes a line with the file's path, echoes
-back as written (checked with the CLI). Stdin closes at the first result with no
-background task running and no follow-up waiting, so a late prompt's reply
-can still start background work. The first prompt is not waited for: its
-result is proof it was taken, so a turn without follow-ups ends at its first
-plain reply even if the CLI echoes nothing. The turn ends when the
-CLI exits; Stop kills the CLI and its tasks. Closing stdin earlier makes the
+keeps every prompt it wrote, the turn's own first, oldest first, as written; an
+echo whose text is the oldest one takes it off the list, and becomes
+`follow_up` unless it is the turn's own prompt, whose echo only means the turn
+has started. Any other echo changes nothing: one the CLI adds, for instance.
+One that arrives while a prompt waits is logged, with sizes only, since a CLI
+that changed how it echoes would leave every prompt untaken and its turn open
+until Stop. A multi-line follow-up with an attached image, whose reference
+becomes a line with the file's path, echoes back as written (checked with the
+CLI). Stdin closes at the first result with no background task running and no
+prompt waiting, so a late prompt's reply can still start background work.
+
+The turn's own prompt is waited for like any other, because a result is not
+proof it was taken. A resumed conversation answers the task notifications the
+previous process left behind first, each with a synthetic message of its own
+and a result behind it, before it takes the prompt this turn wrote. A new
+process knows of no background task yet, so nothing else holds stdin open:
+closing it there leaves the turn running -- still replying, still starting
+work -- with no way to write to it for the rest of its life. The turn ends when
+the CLI exits; Stop kills the CLI and its tasks. Closing stdin earlier makes the
 CLI kill the tasks and never wake the agent. A prompt written after the close
 is refused and starts the next turn.
 Each result's `usage` covers its own reply and is summed; `total_cost_usd` is

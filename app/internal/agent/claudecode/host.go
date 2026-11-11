@@ -23,12 +23,15 @@ type host struct {
 	mu     sync.Mutex
 	w      io.WriteCloser
 	closed bool
-	// waiting are the follow-ups written and not taken yet, oldest first, as
+	// waiting are the prompts written and not taken yet, oldest first, as
 	// written. The CLI echoes a prompt back (--replay-user-messages) as it
-	// starts on it. A follow-up not taken yet keeps stdin open, so its reply
-	// can still leave background work running. The first prompt is not
-	// among them: a reply to it is proof it was taken, echo or not.
+	// starts on it. A prompt not taken yet keeps stdin open, so its reply
+	// can still leave background work running. The turn's own prompt waits
+	// here too: see sendPrompt for why a result is not proof it was taken.
 	waiting []string
+	// first says the turn's own prompt is still the oldest waiting. Its echo
+	// is the turn starting, not a follow-up being taken.
+	first bool
 }
 
 func (h *host) send(v any) error {
@@ -78,9 +81,11 @@ func (h *host) closeIfTaken() bool {
 	return true
 }
 
-// took matches a prompt the CLI echoed back against the oldest follow-up
-// waiting, and reports whether it was that one, which is then taken. Any
-// other echo changes nothing: the first prompt's, or one the CLI adds.
+// took matches a prompt the CLI echoed back against the oldest one waiting,
+// and takes it off the list when it is that one. It reports whether a
+// follow-up was taken, which the turn's own prompt is not: its echo only
+// means the CLI has started on the turn. Any other echo, one the CLI adds
+// for itself, changes nothing.
 func (h *host) took(echo string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -89,13 +94,19 @@ func (h *host) took(echo string) bool {
 	}
 	if strings.TrimSpace(h.waiting[0]) != strings.TrimSpace(echo) {
 		// Logged because a CLI that changed how it echoes prompts would leave
-		// every follow-up untaken, and its turn open until Stop. Sizes only:
+		// every prompt untaken, and its turn open until Stop. Sizes only:
 		// prompts are the user's.
-		log.Printf("claudecode: an echo of %d bytes is not the oldest follow-up waiting (%d bytes, %d waiting)",
+		log.Printf("claudecode: an echo of %d bytes is not the oldest prompt waiting (%d bytes, %d waiting)",
 			len(echo), len(h.waiting[0]), len(h.waiting))
 		return false
 	}
 	h.waiting = h.waiting[1:]
+	if h.first {
+		// The turn's own prompt. Taking it is what lets stdin close later;
+		// it is not a follow-up the agent is starting on.
+		h.first = false
+		return false
+	}
 	return true
 }
 
@@ -113,9 +124,25 @@ how you are woken when the work it watches finishes, so give it a timeout.
 Do not stop work just to end the turn, or stop processes the user
 explicitly asked to keep running.`
 
-// sendPrompt writes the turn's first prompt.
+// sendPrompt writes the turn's first prompt, which waits to be taken like
+// any other. A result is not proof that it was: on a resumed conversation the
+// CLI first answers the task notifications the previous process left behind,
+// and each of those replies is a result of its own, carrying a synthetic
+// message agenttik never even shows. Closing stdin on one of them -- the new
+// process knows of no background task yet, so nothing holds it open -- leaves
+// the turn deaf for the rest of its life, still running, still starting work,
+// with no way to write to it. This needs --replay-user-messages, which
+// buildArgs passes; took logs an echo that does not match.
 func (h *host) sendPrompt(prompt string) error {
-	return h.send(userLine(backgroundTaskGuidance + "\n\n" + prompt))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	line := backgroundTaskGuidance + "\n\n" + prompt
+	if err := h.write(userLine(line)); err != nil {
+		return err
+	}
+	h.waiting = append(h.waiting, line)
+	h.first = true
+	return nil
 }
 
 // sendUser writes a follow-up, which waits until the CLI takes it.

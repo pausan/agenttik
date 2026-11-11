@@ -666,6 +666,41 @@ func TestProjectMoveExcludesTurnStarts(t *testing.T) {
 	}
 }
 
+// A background subagent works while the main agent writes. Its tool calls
+// and approval requests must not cut the main agent's reply in two: the reply
+// stays one row, and the subagent's rows go above it.
+func TestSubagentEventsKeepTheReplyWhole(t *testing.T) {
+	fp := &fakeProvider{script: []agent.Event{
+		{Type: agent.EventText, Text: "```a"},
+		{Type: agent.EventToolUse, Tool: &agent.ToolEvent{Name: "Bash", Input: "ls", Subagent: true}},
+		{Type: agent.EventApproval, Approval: agent.NewApproval("a1", "Bash", "", "ls", nil)},
+		{Type: agent.EventText, Text: "\nb```"},
+		{Type: agent.EventDone, Usage: &agent.Usage{}},
+	}}
+	fp.script[2].Approval.Subagent = true
+	r, st, sess := setup(t, fp)
+	if _, err := r.Send(sess.ID, "hi"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	waitFor(t, func() bool { return !r.Running(sess.ID) }, "turn to finish")
+	messages, err := st.ListMessages(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies []string
+	for _, m := range messages {
+		if m.Role == store.RoleAssistant {
+			replies = append(replies, m.Content)
+		}
+	}
+	if len(replies) != 1 || replies[0] != "```a\nb```" {
+		t.Fatalf("replies = %q", replies)
+	}
+	if last := messages[len(messages)-1]; last.Role != store.RoleAssistant {
+		t.Errorf("subagent rows go above the reply, got %+v", messages)
+	}
+}
+
 // Live task state goes with the turn, but its transcript rows keep the last
 // state in the position where each task was first reported.
 func TestBackgroundTasksStayInTranscriptOrder(t *testing.T) {

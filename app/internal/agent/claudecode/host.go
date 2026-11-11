@@ -218,6 +218,7 @@ func (p *streamParser) handleControl(env envelope, out chan<- agent.Event) {
 			return h.answerTool(id, answered, true, "")
 		})
 		a.Questions = questions
+		a.Subagent = req.AgentID != ""
 		out <- agent.Event{Type: agent.EventApproval, Approval: a}
 		return
 	}
@@ -225,10 +226,11 @@ func (p *streamParser) handleControl(env envelope, out chan<- agent.Event) {
 	if name == "" {
 		name = req.ToolName
 	}
-	out <- agent.Event{Type: agent.EventApproval, Approval: agent.NewApproval(
-		id, name, req.Description, string(input), func(r agent.Reply) error {
-			return h.answerTool(id, input, r.Allow, "The user denied this tool call.")
-		})}
+	a := agent.NewApproval(id, name, req.Description, string(input), func(r agent.Reply) error {
+		return h.answerTool(id, input, r.Allow, "The user denied this tool call.")
+	})
+	a.Subagent = req.AgentID != ""
+	out <- agent.Event{Type: agent.EventApproval, Approval: a}
 }
 
 // askInput is AskUserQuestion's input. Questions have no id; the CLI keys

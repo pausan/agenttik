@@ -549,6 +549,21 @@ func TestApprovalAnswerWritesControlResponse(t *testing.T) {
 	}
 }
 
+// The CLI names the subagent that asks, so its request does not end the main
+// agent's reply.
+func TestApprovalFromASubagentSaysSo(t *testing.T) {
+	out := make(chan agent.Event, 4)
+	p := streamParser{host: &host{w: &pipe{}}, subagents: map[string]struct{}{}}
+	p.handleLine([]byte(`{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{},"agent_id":"a1"}}`), out)
+	p.handleLine([]byte(`{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}`), out)
+	if ev := <-out; !ev.Approval.Subagent {
+		t.Error("a subagent's request reads as the main agent's")
+	}
+	if ev := <-out; ev.Approval.Subagent {
+		t.Error("the main agent's request reads as a subagent's")
+	}
+}
+
 func TestPromptIsAStreamJSONLine(t *testing.T) {
 	stdin := &pipe{}
 	if err := (&host{w: stdin}).sendPrompt("hi\nthere"); err != nil {

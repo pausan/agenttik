@@ -318,6 +318,8 @@ type Approval struct {
 	// Held says someone stopped the countdown: the user will answer, and it
 	// waits for them.
 	Held bool `json:"held,omitempty"`
+	// Subagent says a subagent asked, not the main agent.
+	Subagent bool `json:"subagent,omitempty"`
 
 	answer func(Reply) error
 }

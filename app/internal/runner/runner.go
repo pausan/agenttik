@@ -1201,7 +1201,11 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 	var interruptedMessage int64
 
 	// flushText writes the assistant prose accumulated so far. Called before
-	// each tool call or new background task so the transcript keeps its order.
+	// each of the main agent's tool calls or approval requests, and before a
+	// new background task, so the transcript keeps its order. A subagent's
+	// calls and requests do not call it: the CLI interleaves them with the
+	// main agent's reply, which must stay one message. Their rows are stored
+	// as they come, so they land above the reply that was being written.
 	flushText := func() {
 		if text.Len() == 0 {
 			return
@@ -1254,7 +1258,9 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 		case agent.EventText:
 			text.WriteString(ev.Text)
 		case agent.EventToolUse:
-			flushText()
+			if ev.Tool == nil || !ev.Tool.Subagent {
+				flushText()
+			}
 			if ev.Tool != nil {
 				r.store.AddMessage(sess.ID, turn.ID, store.RoleTool,
 					toolSummary(ev.Tool))
@@ -1334,7 +1340,9 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 				continue
 			}
 			// Prose so far goes in first, so the transcript reads in order.
-			flushText()
+			if !ev.Approval.Subagent {
+				flushText()
+			}
 			if r.askUser(sess, turn, ev.Approval) {
 				// Answered at once, as the settings say: nobody is asked.
 				continue

@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/pausan/agenttik/app/internal/process"
 )
 
 const (
@@ -752,11 +753,21 @@ func runGitWithTimeout(dir string, timeout time.Duration, args ...string) (strin
 	// a change, refresh for, and see again.
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks"}, args...)...)
 	cmd.Dir = dir
+	process.Configure(cmd)
+	cmd.Cancel = func() error { return process.Kill(cmd.Process) }
+	// Hooks and transport helpers can inherit Git's output pipes. Bound the
+	// drain time so they cannot keep a checkout locked after Git exits.
+	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	// Output is returned even on a non-zero status: git diff signals "there
 	// are differences" that way, and the caller decides what that means.
 	if err := cmd.Run(); err != nil {
+		// ErrWaitDelay means Git exited successfully. Push callers only need
+		// that exit status, so incomplete output does not change the result.
+		if err == exec.ErrWaitDelay && len(args) > 0 && args[0] == "push" {
+			return stdout.String(), nil
+		}
 		return stdout.String(), fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err,
 			strings.TrimSpace(stderr.String()))
 	}

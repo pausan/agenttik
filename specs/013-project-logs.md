@@ -32,8 +32,11 @@ dismiss shows Git's rejection as the error. Divergence is detected by ancestry,
 not Git's message, so translated Git output still works. Missing
 origin and remote connection errors are reported in the pane. Confirmation for
 a branch no longer checked out is rejected.
-Controls are disabled while an action runs and remote
-actions have a two-minute timeout. The log, changes, and tree refresh afterward.
+Controls are disabled while an action runs. Remote Git commands have a
+two-minute timeout. After Git exits or the timeout expires, the server waits
+at most one second for inherited output pipes to close. A push that Git
+reports as successful still succeeds if a helper leaves a pipe open.
+The log, changes, and tree refresh afterward.
 Spinners and busy controls track Git requests, including failures, rather than
 the follow-up refreshes. Cleanup checks remote branches directly after local
 cleanup; no workspace read delays that check. Its busy state ends when the

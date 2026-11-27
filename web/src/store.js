@@ -2308,7 +2308,10 @@ export async function setTaskArchived(session, archived) {
       ? await api("DELETE", "/api/sessions/" + session.id)
       : await api("PATCH", "/api/sessions/" + session.id, { done: archived });
     const dependents = tab ? S.tabs.filter((t) => t.owner === tab.id) : [];
-    if (archived) delete S.drafts[session.id];
+    if (archived) {
+      delete S.drafts[session.id];
+      taskRepositories.delete(session.id);
+    }
     if (tab && !deleted) tab.detail.session = updated;
     await Promise.all([refreshProjects(), refreshSessions()]);
     reloadProjects();
@@ -2337,6 +2340,7 @@ export async function removeTask(session) {
   try {
     await api("DELETE", "/api/sessions/" + session.id);
     delete S.drafts[session.id];
+    taskRepositories.delete(session.id);
     const tab = S.tabs.find((t) => t.kind === "session" && t.sessionID === session.id);
     if (tab) closeTab(tab.id, false, true);
     await Promise.all([refreshProjects(), refreshSessions()]);
@@ -3014,33 +3018,60 @@ export async function refreshInspector() {
   await Promise.all([refreshChanged(), refreshLog(), refreshTree()]);
 }
 
+// A task can lose its context tab when another task opens in the same project.
+const taskRepositories = new Map();
+let projectRepository = "";
+let repositoriesRead = 0;
+
+function workspaceTaskID() {
+  const tab = S.owner;
+  return tab?.kind === "session" && !isArchived(tab.detail.session) ? tab.sessionID : "";
+}
+
+function rememberRepository(repo) {
+  const taskID = workspaceTaskID();
+  if (taskID) taskRepositories.set(taskID, repo);
+  else projectRepository = repo;
+}
+
+function restoreRepository() {
+  const preferred = taskRepositories.get(workspaceTaskID()) ?? projectRepository;
+  const repo = S.repositories.includes(preferred) ? preferred : S.repositories[0] || "";
+  if (repo) rememberRepository(repo);
+  if (repo === S.repository) return false;
+  setRepository(repo);
+  return true;
+}
+
 async function refreshRepositories() {
+  const read = ++repositoriesRead;
   const id = currentProjectID();
   if (!id) return;
   try {
     const repos = await api("GET", `/api/projects/${id}/repositories`);
-    if (currentProjectID() !== id) return;
+    if (read !== repositoriesRead || currentProjectID() !== id) return;
     S.repositories = repos;
-    if (!repos.includes(S.repository)) {
-      S.repository = repos[0] || "";
-      S.logOpen = "";
-      S.logFiles = {};
-    }
+    restoreRepository();
   } catch {
-    if (currentProjectID() === id) {
+    if (read === repositoriesRead && currentProjectID() === id) {
       S.repositories = [];
-      S.repository = "";
+      setRepository("");
     }
   }
 }
 
-export function selectRepository(repo) {
-  if (!S.repositories.includes(repo) || repo === S.repository) return;
+function setRepository(repo) {
   S.repository = repo;
   S.changed = [];
   S.log = EMPTY_LOG();
   S.logOpen = "";
   S.logFiles = {};
+}
+
+export function selectRepository(repo) {
+  if (!S.repositories.includes(repo) || repo === S.repository) return;
+  rememberRepository(repo);
+  setRepository(repo);
   Promise.all([refreshChanged(), refreshLog()]).catch(fail);
 }
 
@@ -3309,10 +3340,8 @@ export function openInSystem(path = "", projectID = currentProjectID()) {
   return api("POST", `/api/projects/${projectID}/open`, { path }).catch(fail);
 }
 
-/* The panel follows the tab in front: which panes it offers depends on the
-   kind of view, and what they list depends on its project. Two tabs in the
-   same project share the listing, so it is only re-read when the project
-   changes. */
+/* The panes follow the view in front. The Tree and repository list are
+   shared across views in a project. */
 watch(
   () => S.owner?.kind || "",
   (kind) =>
@@ -3327,16 +3356,17 @@ export function hasInspector() {
 }
 
 watch(
-  currentProjectID,
-  () => {
+  [currentProjectID, workspaceTaskID],
+  ([id], [previousID]) => {
+    if (id === previousID) {
+      if (restoreRepository()) Promise.all([refreshChanged(), refreshLog()]).catch(fail);
+      return;
+    }
+    projectRepository = "";
     S.repositories = [];
-    S.repository = "";
-    S.changed = [];
-    S.log = EMPTY_LOG();
+    setRepository("");
     S.treeFilter = "";
     S.logFilter = "";
-    S.logOpen = "";
-    S.logFiles = {};
     refreshInspector().catch(fail);
   },
   { immediate: true },
@@ -3471,6 +3501,7 @@ function onEvent(msg) {
   }
   if (msg.event?.type === "session_changed") {
     const tab = S.tabs.find((t) => t.kind === "session" && t.sessionID === msg.session_id);
+    if (!msg.session || isArchived(msg.session)) taskRepositories.delete(msg.session_id);
     if (msg.session) {
       if (tab) {
         tab.detail.session = { ...tab.detail.session, ...msg.session };

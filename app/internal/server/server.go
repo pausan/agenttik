@@ -335,7 +335,7 @@ func (s *Server) routes() {
 	api.Delete("/projects/:id/upload", s.cancelUpload)
 	api.Post("/projects/:id/open", s.openEntry)
 	api.Get("/projects/:id/diff", s.projectDiff)
-	api.Get("/projects/:id/raw", s.projectRawImage)
+	api.Get("/projects/:id/raw", s.projectRawFile)
 	api.Get("/projects/:id/preview-token", s.getPreviewToken)
 	api.Get("/projects/:id/preview/:token/:root/*", s.projectHTMLAsset)
 	api.Get("/projects/:id/video", s.projectVideo)

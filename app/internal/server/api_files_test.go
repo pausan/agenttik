@@ -53,6 +53,51 @@ func TestRawFontTypes(t *testing.T) {
 	}
 }
 
+func TestRawPDF(t *testing.T) {
+	s, st := newTestServer(t)
+	dir := t.TempDir()
+	p, err := st.CreateProject("pdfs", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "report.PDF"
+	const original = "%PDF-1.4\n% original"
+	const working = "%PDF-1.4\n% working copy"
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init"}, {"add", name}, {"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture"}} {
+		if _, err := runGit(dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(working), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "/api/projects/" + itoa(p.ID) + "/raw?path=" + name
+	for _, tc := range []struct{ query, want string }{{"", working}, {"&rev=HEAD", original}} {
+		resp := do(t, s, "GET", endpoint+tc.query, nil)
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || string(got) != tc.want {
+			t.Fatalf("PDF %q: status %d, body %q, error %v", tc.query, resp.StatusCode, got, err)
+		}
+		if resp.Header.Get("Content-Type") != "application/pdf" || resp.Header.Get("Content-Disposition") != "attachment" ||
+			resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected headers: %v", resp.Header)
+		}
+	}
+	if err := os.Truncate(path, maxRawBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	resp := do(t, s, "GET", endpoint, nil)
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Fatalf("raw endpoint accepted a PDF over the limit: %d", resp.StatusCode)
+	}
+}
+
 // A Tree re-read after a file is saved names the listing it holds, and is not
 // sent the same listing again. A new file, or one moving into the ignored
 // list, is a new listing.

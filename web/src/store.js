@@ -2433,6 +2433,7 @@ const FONT = /\.(ttf|otf|woff2?)$/i;
 // Not .ts or .mts: those are TypeScript far more often than MPEG streams.
 const VIDEO = /\.(mp4|m4v|mov|webm|ogv|mkv|avi|mpe?g|wmv|flv|3gp|m2ts)$/i;
 const AUDIO = /\.(mp3|wav|ogg|oga|opus|flac|m4a|aac|weba|aiff?|wma)$/i;
+const PDF = /\.pdf$/i;
 
 /* Every text file has a Preview, but only these render as something other
    than their own text — the ones a remembered Preview should open on. */
@@ -2460,10 +2461,14 @@ export function isAudio(path) {
   return AUDIO.test(String(path || ""));
 }
 
-/* Media previews stream directly to the renderer. Hex is loaded separately;
+export function isPDF(path) {
+  return PDF.test(String(path || ""));
+}
+
+/* These previews send bytes directly to the renderer. Hex is loaded separately;
    a line request still has no meaning in either view. */
 export function isMedia(path) {
-  return isImage(path) || isFont(path) || isVideo(path) || isAudio(path);
+  return isImage(path) || isFont(path) || isVideo(path) || isAudio(path) || isPDF(path);
 }
 
 /* A path still absolute here is outside the project: resolveFileRef trims the
@@ -2716,6 +2721,10 @@ async function loadFileTab(tab) {
   if (tab.commit) {
     if (tab.mode === "preview") {
       if (tab.content !== null) return;
+      if (isPDF(tab.path)) {
+        tab.content = "";
+        return;
+      }
       // A file the commit deleted is previewed as its parent left it.
       const rev = /^deleted file mode /m.test(tab.diff || "") ? tab.commit + "^" : tab.commit;
       const f = await api("GET", `/api/projects/${id}/file?${query}&rev=${encodeURIComponent(rev)}`);

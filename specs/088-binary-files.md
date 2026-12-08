@@ -1,10 +1,11 @@
 # Binary files and Hex
 
 Working files containing NUL bytes or invalid UTF-8 open in Hex instead of
-the text editor. Images, fonts and videos offer Hex beside Diff and Preview;
-their usual tree action still opens Preview. SVG stays editable text.
-Commit tabs retain their existing Diff view. Git's binary summary and image
-diffs remain available; there is no byte-level binary diff.
+the text editor. Images, fonts, video, audio and PDFs offer Hex beside Diff
+and Preview. Their tree action opens Preview. SVG stays editable text.
+Commit tabs open in Diff. A [PDF](102-pdf-preview.md) can also be previewed
+from its revision. Git shows a summary for binary changes and side-by-side
+images for image diffs.
 
 Hex shows offsets, 16 bytes per row and printable ASCII (other bytes use a
 dot). Only 512 bytes / 32 rows render at a time. Previous/Next page and a

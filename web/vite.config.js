@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { cpSync, writeFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
@@ -15,6 +15,20 @@ function keepPlaceholder() {
     name: "agenttik:keep-placeholder",
     closeBundle() {
       writeFileSync(fileURLToPath(new URL("./dist/.gitkeep", import.meta.url)), "");
+    },
+  };
+}
+
+// PDF.js requests fonts, character maps and image decoders by file name.
+function copyPdfResources() {
+  return {
+    name: "agenttik:copy-pdf-resources",
+    apply: "build",
+    closeBundle() {
+      for (const dir of ["cmaps", "iccs", "standard_fonts", "wasm"]) {
+        cpSync(new URL(`./node_modules/pdfjs-dist/${dir}`, import.meta.url),
+          new URL(`./dist/pdfjs/${dir}`, import.meta.url), { recursive: true });
+      }
     },
   };
 }
@@ -51,6 +65,7 @@ export default defineConfig({
       icon: { clientBundle: { scan: { globInclude: ["src/**/*.{vue,js}"] } } },
     }),
     keepPlaceholder(),
+    copyPdfResources(),
   ],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },

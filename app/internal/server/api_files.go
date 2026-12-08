@@ -913,23 +913,30 @@ var rawTypes = map[string]string{
 // image diff.
 var rawRev = regexp.MustCompile(`^(HEAD|[0-9a-f]{4,40})\^?$`)
 
-// projectRawImage serves image and font bytes, for the views that render a file
-// rather than read it: the preview, and the two sides of an image diff. rev
-// names a revision to read it from instead of the working tree.
-func (s *Server) projectRawImage(c *fiber.Ctx) error {
+// projectRawFile serves bytes for file previews and image diffs. rev selects
+// a revision instead of the working tree.
+func (s *Server) projectRawFile(c *fiber.Ctx) error {
 	root, rel, abs, err := s.previewFilePath(c)
 	if err != nil {
 		return err
 	}
-	kind, ok := rawTypes[strings.ToLower(filepath.Ext(rel))]
-	if !ok {
-		return badRequest("%s is not an image or font agenttik renders", rel)
+	ext := strings.ToLower(filepath.Ext(rel))
+	kind := rawTypes[ext]
+	if ext == ".pdf" {
+		// PDF.js fetches the bytes. A direct navigation should download them.
+		kind = "application/pdf"
 	}
-	data, err := rawImage(root, abs, rel, c.Query("rev"))
+	if kind == "" {
+		return badRequest("%s is not an image, font or PDF agenttik renders", rel)
+	}
+	data, err := rawFile(root, abs, rel, c.Query("rev"))
 	if err != nil {
 		return err
 	}
 	c.Set(fiber.HeaderContentType, kind)
+	if ext == ".pdf" {
+		c.Set(fiber.HeaderContentDisposition, "attachment")
+	}
 	// The file is local and an agent can rewrite it at any moment, so a copy
 	// held in the browser would keep showing what is no longer there.
 	c.Set(fiber.HeaderCacheControl, "no-store")
@@ -937,8 +944,8 @@ func (s *Server) projectRawImage(c *fiber.Ctx) error {
 	return c.Send(data)
 }
 
-// rawImage reads the working copy, or the revision asked for.
-func rawImage(root, abs, rel, rev string) ([]byte, error) {
+// rawFile reads the working copy, or the revision asked for.
+func rawFile(root, abs, rel, rev string) ([]byte, error) {
 	if rev == "" {
 		info, err := os.Stat(abs)
 		if err != nil {

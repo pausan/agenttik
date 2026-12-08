@@ -23,19 +23,21 @@
 
    Any other text is shown as it reads in the editor, coloured, but as a page
    rather than a field: nothing to type into, and selecting it is copying. */
-import { computed, ref, watch } from "vue";
+import { computed, defineAsyncComponent, ref, watch } from "vue";
 import { profileID, remoteID } from "../api";
 import { htmlPreviewDocument, htmlPreviewURL } from "../html-preview";
 import { highlight, langOf } from "../highlight";
 import { largeFile } from "../file-editor";
 
 import MarkdownContent from "./MarkdownContent.vue";
-import { fail, htmlPreviewToken, isAudio, isFont, isImage, isVideo, rawURL, S } from "../store";
+import { fail, htmlPreviewToken, isAudio, isFont, isImage, isPDF, isVideo, rawURL, S } from "../store";
 import FontPreview from "./FontPreview.vue";
 import ImageFrame from "./ImageFrame.vue";
 import VideoPreview from "./VideoPreview.vue";
 import CsvPreview from "./CsvPreview.vue";
 import HtmlFrame from "./HtmlFrame.vue";
+
+const PdfPreview = defineAsyncComponent(() => import("./PdfPreview.vue"));
 
 const props = defineProps({ tab: { type: Object, required: true } });
 const emit = defineEmits(["dimensions"]);
@@ -68,6 +70,11 @@ const markdown = computed(() => /\.(md|markdown)$/i.test(props.tab.path));
 const code = computed(() => markdown.value ? "" : highlight(text.value, largeFile(text.value) ? "" : langOf(props.tab.path)));
 
 const svg = computed(() => "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text.value));
+const pdfURL = computed(() => {
+  const { tab } = props;
+  const rev = tab.commit && /^deleted file mode /m.test(tab.diff || "") ? tab.commit + "^" : tab.commit;
+  return rawURL(tab, rev);
+});
 </script>
 
 <template>
@@ -96,6 +103,8 @@ const svg = computed(() => "data:image/svg+xml;charset=utf-8," + encodeURICompon
   <FontPreview v-else-if="isFont(tab.path)" :src="rawURL(tab)" />
 
   <VideoPreview v-else-if="isVideo(tab.path) || isAudio(tab.path)" :tab="tab" @dimensions="emit('dimensions', $event)" />
+
+  <PdfPreview v-else-if="isPDF(tab.path)" :src="pdfURL" :key="pdfURL" />
 
   <CsvPreview v-else-if="/\.(csv|tsv)$/i.test(tab.path)" :key="tab.id" :text="text" />
 

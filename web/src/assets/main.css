@@ -315,6 +315,23 @@ button[draggable="true"]:active { cursor: grabbing; }
   background: color-mix(in oklab, var(--ui-primary) 28%, transparent);
 }
 
+/* Line numbers: both layers move their text right by the same gutter, so
+   they still wrap at the same width, and each line of the coloured copy
+   prints its number at its own first row. `left` is set and `top` is not, so
+   the number keeps the line's height and takes the gutter's x. */
+.editor.numbered > pre,
+.editor.numbered > textarea { padding-left: calc(var(--gutter) + 1rem); }
+.editor.numbered > pre code { counter-reset: line; }
+.editor.numbered > pre code > span { counter-increment: line; }
+.editor.numbered > pre code > span::before {
+  content: counter(line);
+  position: absolute;
+  left: 0;
+  width: var(--gutter);
+  text-align: right;
+  color: var(--ui-text-dimmed);
+}
+
 .editor.large-editor { height: 100%; }
 .editor.large-editor > textarea {
   position: static;

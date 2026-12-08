@@ -47,6 +47,8 @@ const WINDOW_KEY = "agenttik.window";
 const TASK_PAGE_KEY = "agenttik.taskPageSize";
 const SCHEDULE_KEY = "agenttik.schedule";
 const FOLD_KEY = "agenttik.foldOthers";
+const LINE_NUMBERS_KEY = "agenttik.lineNumbers";
+const FILL_COLUMN_KEY = "agenttik.fillColumn";
 const UNREAD_KEY = "agenttik.unreadTasks";
 const COMPLETED_KEY = "agenttik.completedTasks";
 const LAYOUT_LIMITS = { left: [180, 520], right: [200, 620] };
@@ -137,6 +139,10 @@ export const S = reactive({
   // tasks rather than eight projects' at once. From Settings, and unlike the
   // fold state above it is remembered.
   foldOthers: true,
+  // The file editor's gutter, and the width Alt+Q fills a paragraph to.
+  // Both from General, remembered in this browser.
+  lineNumbers: true,
+  fillColumn: 80,
   fileMode: "edit", // default for file links without a line number
   diffContext: "changes",
   diffView: "unified", // "unified" or "split", likewise
@@ -957,6 +963,32 @@ function loadFoldOthers() {
     if (saved !== null) S.foldOthers = saved === "1";
   } catch {
     /* keep the default */
+  }
+}
+
+export function setLineNumbers(on) {
+  S.lineNumbers = on;
+  persist(LINE_NUMBERS_KEY, on ? "1" : "0");
+}
+
+export const FILL_COLUMNS = [20, 400];
+
+export function setFillColumn(columns) {
+  const n = Math.round(Number(columns));
+  if (!Number.isFinite(n) || n < FILL_COLUMNS[0] || n > FILL_COLUMNS[1]) return false;
+  S.fillColumn = n;
+  persist(FILL_COLUMN_KEY, String(n));
+  return true;
+}
+
+function loadEditorPreferences() {
+  try {
+    const numbers = storage.getItem(LINE_NUMBERS_KEY);
+    if (numbers !== null) S.lineNumbers = numbers === "1";
+    const columns = storage.getItem(FILL_COLUMN_KEY);
+    if (columns !== null) setFillColumn(columns);
+  } catch {
+    /* keep the defaults */
   }
 }
 
@@ -4666,6 +4698,7 @@ async function initialize() {
   loadWindow();
   loadTaskPageSize();
   loadFoldOthers();
+  loadEditorPreferences();
   taskSounds.load();
   // Open tabs are saved, but an edited file is not — it would put a whole
   // working copy in localStorage — so the browser's own warning is what
@@ -4715,6 +4748,8 @@ export async function resetPreferences() {
   S.diffView = "unified";
   S.diffContext = "changes";
   setFoldOthers(true);
+  S.lineNumbers = true;
+  S.fillColumn = 80;
   setWindow(TASK_WINDOWS[0].value);
   setTaskPageSize(25);
   resetAllKeys();
@@ -4722,7 +4757,7 @@ export async function resetPreferences() {
   taskSounds.setEnabled(false);
   for (const [key, value] of Object.entries(DEFAULT_COLORS)) setColor(key, value);
   for (const key of [LAYOUT_KEY, LAST_USED_KEY, FILE_MODE_KEY, DIFF_VIEW_KEY, DIFF_CONTEXT_KEY,
-    COLORS_KEY, WINDOW_KEY, TASK_PAGE_KEY, SCHEDULE_KEY, FOLD_KEY,
+    COLORS_KEY, WINDOW_KEY, TASK_PAGE_KEY, SCHEDULE_KEY, FOLD_KEY, LINE_NUMBERS_KEY, FILL_COLUMN_KEY,
     "agenttik.smartSearch", TASK_SOUNDS_KEY]) storage.removeItem(key);
   await Promise.all([loadProviders(), loadActionModels()]);
 }

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watchEffect } from "vue";
 
-import { PROMPT_CHORDS, S, taskSounds, copyText, enterDoes, fail, setEnterDoes, setFoldOthers, resetPreferences } from "../../store";
+import { FILL_COLUMNS, PROMPT_CHORDS, S, taskSounds, copyText, enterDoes, fail, setEnterDoes, setFillColumn, setFoldOthers, setLineNumbers, resetPreferences } from "../../store";
 import { fuzzyAny } from "../../fuzzy";
 import { fileSize } from "../../file-info.js";
 import { api } from "../../api";
@@ -43,6 +43,13 @@ const showDatabase = computed(() => fuzzyAny(["general", "database", "path", "si
 
 const soundEnabled = taskSounds.enabled;
 const showSounds = computed(() => fuzzyAny(["general", "sound", "ding", "notifications", "done", "completion", "attention", "error"], props.filter) !== null);
+
+const showEditor = computed(() => fuzzyAny(["general", "editor", "files", "line numbers", "gutter", "wrap", "fill", "paragraph", "columns", "width", "Alt+Q"], props.filter) !== null);
+function saveFillColumn(event) {
+  if (setFillColumn(event.target.value)) return;
+  event.target.value = S.fillColumn;
+  fail(new Error(`The column must be between ${FILL_COLUMNS[0]} and ${FILL_COLUMNS[1]}`));
+}
 
 const desktopCount = ref(0);
 const speechCount = ref(0);
@@ -157,7 +164,7 @@ const searchRows = computed(() => fuzzyAny(["general", "project", "tasks", "smar
   { value: false, label: "Fuzzy Search (default)", description: "Match task titles as you type" },
   { value: true, label: "Smart Search", description: "Find related tasks by meaning, across languages" },
 ] : []);
-watchEffect(() => emit("count", approvalRows.value.length + Number(showSounds.value) + Number(showReset.value) + Number(showDatabase.value) + desktopCount.value + speechCount.value + promptRows.value.length + foldRows.value.length + positionRows.value.length + searchRows.value.length));
+watchEffect(() => emit("count", approvalRows.value.length + Number(showSounds.value) + Number(showEditor.value) + Number(showReset.value) + Number(showDatabase.value) + desktopCount.value + speechCount.value + promptRows.value.length + foldRows.value.length + positionRows.value.length + searchRows.value.length));
 
 const chosen = computed({
   get: () => enterDoes(),
@@ -266,6 +273,28 @@ const folding = computed({
     </p>
     <URadioGroup :model-value="smartSearch.enabled" :items="searchRows" size="sm" @update:model-value="setSmartSearch" />
     <SmartSearchProgress />
+  </section>
+  <section v-if="showEditor" class="mt-5">
+    <div class="mb-0.5 font-semibold text-highlighted">File editor</div>
+    <p class="mb-2 text-xs text-dimmed">
+      <Chord chord="Alt+Q" /> wraps the paragraph at the caret, or every paragraph in the selection.
+      Files too large to colour show no line numbers. Applies to this browser/profile.
+    </p>
+    <USwitch :model-value="S.lineNumbers" label="Show line numbers" @update:model-value="setLineNumbers" />
+    <label class="mt-2 flex items-center gap-2 text-sm">
+      <span>Wrap paragraphs at</span>
+      <UInput
+        type="number"
+        size="sm"
+        class="w-24"
+        :min="FILL_COLUMNS[0]"
+        :max="FILL_COLUMNS[1]"
+        aria-label="Wrap paragraphs at this many columns"
+        :model-value="S.fillColumn"
+        @change="saveFillColumn"
+      />
+      <span>columns</span>
+    </label>
   </section>
   <section v-if="showSounds" class="mt-5">
     <div class="mb-0.5 font-semibold text-highlighted">Task sounds</div>

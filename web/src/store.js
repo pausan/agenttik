@@ -1633,8 +1633,11 @@ export async function setProjectPrompt(p, prompt) {
    prompt. Linked, not copied, so editing a mode reaches every project that
    uses it — and, as with the project prompt, only conversations yet to start.
    See specs/101-modes.md. */
+/* A remote older than modes answers with its page instead of a list, which
+   api reads as null. Its library is empty, not missing: every view that
+   lists modes, the prompt bar's among them, expects a list. */
 export async function loadModes() {
-  S.modes = await api("GET", "/api/modes");
+  S.modes = (await api("GET", "/api/modes")) || [];
 }
 
 export async function createMode(title, body) {

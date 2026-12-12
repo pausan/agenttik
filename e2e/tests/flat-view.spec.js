@@ -244,3 +244,47 @@ test("the flat view shows terminals and the screen of each project's machine", a
     await other.stop();
   }
 });
+
+// A remote older than modes answers /api/modes with its page, not a list. Its
+// tasks keep their prompt box all the same, also once it is built again after
+// the Screen tab closes. See specs/101-modes.md.
+test("a remote without modes keeps the prompt box", async ({ page, agenttik }) => {
+  const other = await startServer({ env: { DISPLAY: "invalid-display", WAYLAND_DISPLAY: "" } });
+  try {
+    const far = await mkdtemp(join(tmpdir(), "agenttik-flat-far-"));
+    const project = await (await page.request.post(`${other.url}/api/projects`, { data: { path: far, name: "Far side" } })).json();
+    await page.request.post(`${other.url}/api/sessions`, {
+      data: { project_id: project.id, provider: "fake", model: "fake-quick", title: "Far task" },
+    });
+    await page.request.post(`${agenttik.url}/api/projects`, {
+      data: { path: await mkdtemp(join(tmpdir(), "agenttik-flat-near-")), name: "Near side" },
+    });
+    await page.request.post(`${agenttik.url}/api/remotes`, { data: { address: other.url } });
+    await page.route(/\/api\/modes\?/, async (route) => {
+      const scoped = new URL(route.request().url()).searchParams.get("project_id");
+      const projects = await (await page.request.get(`${agenttik.url}/api/projects?profile=all`)).json();
+      const remote = projects.find((p) => String(p.id) === scoped)?.source?.remote;
+      if (!remote) return route.continue();
+      await route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>agenttik</title>" });
+    });
+    await page.goto(`${agenttik.url}/?profile=all`);
+
+    const side = sidebar(page);
+    const prompt = page.getByPlaceholder("Ask the agent…");
+    await side.getByText("Near side", { exact: true }).click();
+    await newTask(page);
+    await expect(prompt).toBeVisible();
+    await side.getByText("Far side", { exact: true }).click();
+    await side.locator(".task-row").filter({ hasText: "Far task" }).click();
+    await expect(page.getByRole("tab", { name: "Far task" })).toBeVisible();
+    await expect(prompt).toBeVisible();
+    await page.getByRole("button", { name: "View and control this machine's screen" }).click();
+    const screen = page.getByRole("tab", { name: /^Screen/ });
+    await expect(screen).toBeVisible();
+    await screen.getByRole("button").last().click();
+    await expect(screen).toBeHidden();
+    await expect(prompt).toBeVisible();
+  } finally {
+    await other.stop();
+  }
+});

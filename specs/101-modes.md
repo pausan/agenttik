@@ -154,7 +154,9 @@ the first prompt only), `PATCH /api/projects/:id`, `POST /api/schedules` and
 `PATCH /api/schedules/:id`. Library changes publish `modes_changed` on the
 projects topic, and a deletion also publishes `projects_changed`. The client
 reads the library after the first paint, outside the launch budget
-([052](052-launch-budget.md)).
+([052](052-launch-budget.md)). A remote older than modes answers
+`GET /api/modes` with its page rather than JSON; the client reads that as an
+empty library, so the prompt bar of that remote's tasks still draws.
 
 ## Verification
 
@@ -164,5 +166,7 @@ reads the library after the first paint, outside the launch budget
   and subagent names.
 - Server tests cover validation and the first-prompt cutoff.
 - The browser test covers Save as mode, picking a mode, reset on reuse, the
-  chip and deletion from Settings.
+  chip and deletion from Settings. A flat-view test gives a remote's
+  `/api/modes` an HTML answer and checks its task keeps the prompt box,
+  including after the Screen tab closes.
 - `--agents` was checked by hand against Claude Code 2.1.283 in print mode.

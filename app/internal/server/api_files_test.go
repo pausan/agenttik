@@ -415,3 +415,18 @@ func TestHeadKeepsTheStartAndCountsTheRest(t *testing.T) {
 		t.Fatalf("head = %q, size %d", w.buf.String(), w.size)
 	}
 }
+
+func TestReadHeadSizesTheBufferAndKeepsTheCap(t *testing.T) {
+	got, err := readHead(bytes.NewReader([]byte("abc")), 3, 1<<20)
+	// The allocator rounds up to a size class; the old buffer was the whole cap.
+	if err != nil || string(got) != "abc" || cap(got) > 1024 {
+		t.Fatalf("small file: %q, cap %d, error %v", got, cap(got), err)
+	}
+	// A size of 0 is what /proc reports, and a file can grow after its stat.
+	for _, size := range []int64{0, 2, 100} {
+		got, err := readHead(bytes.NewReader([]byte("abcdefg")), size, 5)
+		if err != nil || string(got) != "abcde" {
+			t.Fatalf("size %d: %q, error %v", size, got, err)
+		}
+	}
+}

@@ -563,12 +563,22 @@ func (s *Server) workingFile(c *fiber.Ctx, rel string) ([]byte, int64, error) {
 		return nil, 0, badRequest("cannot read %s: %v", rel, err)
 	}
 	defer f.Close()
-	buf := make([]byte, maxFileBytes)
-	n, err := io.ReadFull(f, buf)
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+	buf, err := readHead(f, info.Size(), maxFileBytes)
+	if err != nil {
 		return nil, 0, badRequest("cannot read %s: %v", rel, err)
 	}
-	return buf[:n], info.Size(), nil
+	return buf, info.Size(), nil
+}
+
+// readHead reads up to max bytes. The buffer is sized from the reported size,
+// so a small file costs what it holds rather than the whole cap; a file that
+// reports no size, or grows while it is read, still reads up to the cap.
+func readHead(r io.Reader, size int64, max int) ([]byte, error) {
+	var buf bytes.Buffer
+	// MinRead spare bytes let the read that finds the end fit without growing.
+	buf.Grow(int(min(size, int64(max))) + bytes.MinRead)
+	_, err := buf.ReadFrom(io.LimitReader(r, int64(max)))
+	return buf.Bytes(), err
 }
 
 // revisionFile reads the file as one commit left it, for the preview of a

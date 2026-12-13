@@ -95,3 +95,39 @@ test("large CSV previews page all rows and sort the whole file", async ({ page, 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("CSV previews past the file endpoint's 2 MiB read the raw bytes", async ({ page, agenttik }) => {
+  const dir = await mkdtemp(join(tmpdir(), "agenttik-csv-raw-"));
+  // 31-byte rows: 100,000 of them are 3.1 MB, 600,000 are 18.6 MB.
+  const rows = (count) => "Name,Value\n" + Array.from({ length: count }, (_, i) => `row${String(i).padStart(6, "0")},${"x".repeat(20)}`).join("\n") + "\n";
+  try {
+    await writeFile(join(dir, "medium.csv"), rows(100_000));
+    await writeFile(join(dir, "huge.csv"), rows(600_000));
+    await page.goto(agenttik.url);
+    await addProject(page, dir);
+    await openProject(page, dir);
+    await sidebar(page).getByRole("tab", { name: "Tree" }).click();
+    const table = page.getByRole("table", { name: "CSV preview" });
+    const first = table.locator("tbody tr").first().locator("td").first();
+    const name = table.getByRole("columnheader", { name: "Name" }).getByRole("button");
+
+    await sidebar(page).getByRole("button", { name: "medium.csv", exact: true }).dblclick();
+    await page.getByRole("tab", { name: "Preview", exact: true }).click();
+    await expect(page.getByText("Rows 1–200 of 100000", { exact: true })).toBeVisible();
+    await expect(page.getByText(/too large to preview/)).toHaveCount(0);
+    await expect(table.getByRole("cell", { name: "… truncated" })).toHaveCount(0);
+    await name.click();
+    await name.click();
+    await expect(first).toHaveText("row099999");
+
+    await sidebar(page).getByRole("button", { name: "huge.csv", exact: true }).dblclick();
+    await page.getByRole("tab", { name: "Preview", exact: true }).click();
+    // 16 MiB holds the header and 541,200 whole rows; the row cut in half is dropped.
+    await expect(page.getByText("Showing the first 541,200 rows. The rest of the file is too large to preview.", { exact: true })).toBeVisible();
+    await name.click();
+    await name.click();
+    await expect(first).toHaveText("row541199");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

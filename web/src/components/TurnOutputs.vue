@@ -15,7 +15,7 @@ import { computed, reactive as state, ref, watch, watchEffect } from "vue";
 
 import { api, profileID, remoteID } from "../api";
 import { htmlPreviewDocument, htmlPreviewRoot, htmlPreviewURL } from "../html-preview";
-import { htmlPreviewToken, openFile, openInSystem, S } from "../store";
+import { htmlPreviewToken, openFile, openInSystem, rawURL, S } from "../store";
 import CsvPreview from "./CsvPreview.vue";
 import ConversationImage from "./ConversationImage.vue";
 import HtmlFrame from "./HtmlFrame.vue";
@@ -54,14 +54,15 @@ function src(o) {
   return `${htmlPreviewURL({ projectID: props.projectId, path: o.path }, { remote: remoteID, profile: profileID, token })}?v=${o.modified}`;
 }
 
-// Pages and tables are read as text: a page goes in through srcdoc, which
-// is how the annotator gets into it. Read again when the file is rewritten.
+// A page is read as text: it goes in through srcdoc, which is how the
+// annotator gets into it. Read again when the file is rewritten. A table
+// loads its own rows from the raw endpoint, which sends more than 2 MiB.
 const texts = state({});
 const textOf = (o) => texts[`${o.path}@${o.modified}`];
 watchEffect(() => {
   for (const o of pages.value) {
     const at = `${o.path}@${o.modified}`;
-    if (collapsed.has(key(o)) || at in texts) continue;
+    if (o.kind !== "html" || collapsed.has(key(o)) || at in texts) continue;
     texts[at] = null;
     api("GET", `/api/projects/${props.projectId}/file?path=${encodeURIComponent(o.path)}`)
       .then((f) => { texts[at] = f.binary || f.partial ? "" : f.content; })
@@ -149,10 +150,10 @@ function toggle(o) {
             @update:annotating="annotating = $event ? key(o) : ''"
           />
         </div>
-        <div v-else-if="textOf(o)" class="max-h-80 overflow-auto border-t border-default">
-          <CsvPreview :text="textOf(o)" />
+        <div v-else class="max-h-80 overflow-auto border-t border-default">
+          <CsvPreview :key="`${o.path}@${o.modified}`" :src="rawURL({ projectID: projectId, path: o.path })" />
         </div>
-        <p v-if="!textOf(o)" class="border-t border-default px-5 py-4 text-sm text-dimmed">
+        <p v-if="o.kind === 'html' && !textOf(o)" class="border-t border-default px-5 py-4 text-sm text-dimmed">
           {{ textOf(o) === "" ? "This file could not be read." : "Loading…" }}
         </p>
       </template>

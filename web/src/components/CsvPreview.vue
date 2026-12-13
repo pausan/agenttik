@@ -1,17 +1,42 @@
 <script setup>
-import { computed, ref, watch } from "vue";
+/* The table reads `text`, the tab's own and possibly edited text, or else
+   loads `src`: the raw bytes of a file too large for the file endpoint, up to
+   the raw endpoint's cap. Only the parsed table is kept, not the text, and it
+   is held shallowly — hundreds of thousands of rows are not made reactive. */
+import { computed, ref, shallowRef, watch } from "vue";
 import { nextCSVSort, parseCSV, sortCSVRows } from "../csv-preview";
 
-const props = defineProps({ text: { type: String, required: true } });
-const data = computed(() => parseCSV(props.text));
+const props = defineProps({ text: { type: String, default: "" }, src: { type: String, default: "" } });
+const loaded = shallowRef(null);
+const error = ref("");
+watch(() => props.src, async (src, _, onCleanup) => {
+  loaded.value = null;
+  error.value = "";
+  if (!src) return;
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  try {
+    const response = await fetch(src, { signal: controller.signal });
+    if (!response.ok) {
+      const problem = await response.json().catch(() => null);
+      throw new Error(problem?.error || `HTTP ${response.status}`);
+    }
+    const partial = response.headers.get("X-Partial") === "true";
+    const text = await response.text();
+    if (!controller.signal.aborted) loaded.value = parseCSV(text, partial);
+  } catch (e) {
+    if (!controller.signal.aborted) error.value = `Cannot read this table. ${e.message}`;
+  }
+}, { immediate: true });
+const data = computed(() => props.src ? loaded.value : parseCSV(props.text));
 const sort = ref({ column: null, direction: "none" });
 const page = ref(0);
 // Bound DOM work by both rows and cells while keeping every column visible.
-const pageSize = computed(() => Math.max(1, Math.min(200, Math.floor(10000 / (data.value.columns || 1)))));
-const ordered = computed(() => sortCSVRows(data.value.rows, sort.value));
+const pageSize = computed(() => Math.max(1, Math.min(200, Math.floor(10000 / (data.value?.columns || 1)))));
+const ordered = computed(() => data.value ? sortCSVRows(data.value.rows, sort.value) : []);
 const from = computed(() => page.value * pageSize.value);
 const visible = computed(() => ordered.value.slice(from.value, from.value + pageSize.value));
-watch(() => props.text, () => { sort.value = { column: null, direction: "none" }; page.value = 0; });
+watch(data, () => { sort.value = { column: null, direction: "none" }; page.value = 0; });
 
 function sortBy(column) {
   sort.value = nextCSVSort(sort.value, column);
@@ -22,8 +47,13 @@ const heading = (column) => data.value.header[column] || `Column ${column + 1}`;
 
 <template>
   <div class="px-5 py-4 text-sm">
-    <p v-if="!data.columns" class="text-dimmed">Empty CSV file.</p>
+    <p v-if="error" class="text-error">{{ error }}</p>
+    <p v-else-if="!data" class="text-dimmed">Loading…</p>
+    <p v-else-if="!data.columns" class="text-dimmed">Empty CSV file.</p>
     <template v-else>
+      <p v-if="data.partial" class="sticky left-5 w-fit pb-3 text-xs text-dimmed">
+        Showing the first {{ ordered.length.toLocaleString() }} rows. The rest of the file is too large to preview.
+      </p>
       <div v-if="ordered.length > pageSize" class="sticky left-5 flex w-fit items-center gap-2 pb-3">
         <UButton size="xs" color="neutral" variant="ghost" :disabled="!page" @click="page--">Previous page</UButton>
         <UButton size="xs" color="neutral" variant="ghost" :disabled="from + pageSize >= ordered.length" @click="page++">Next page</UButton>

@@ -13,6 +13,8 @@ Find searches unsaved textarea text and selects and reveals the current match;
 it does not paint every match simultaneously in the native textarea.
 
 The existing 2 MiB read/edit limit still applies. Truncated files stay read-only.
+The server sizes its read buffer from the file, up to that cap. A CSV or TSV
+preview reads past it through the raw endpoint ([089](089-csv-preview.md)).
 This is a bounded rendering path, not a streaming text editor. Undo history
 still keeps text snapshots and browser editing still operates on the whole
 loaded string.

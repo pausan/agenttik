@@ -430,3 +430,59 @@ func TestReadHeadSizesTheBufferAndKeepsTheCap(t *testing.T) {
 		}
 	}
 }
+
+func TestRawTable(t *testing.T) {
+	s, st := newTestServer(t)
+	dir := t.TempDir()
+	p, err := st.CreateProject("tables", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "data.csv"
+	const original = "a,b\n1,2\n"
+	const working = "a,b\n3,4\n"
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init"}, {"add", name}, {"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture"}} {
+		if _, err := runGit(dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(working), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "/api/projects/" + itoa(p.ID) + "/raw?path=" + name
+	for _, tc := range []struct{ query, want string }{{"", working}, {"&rev=HEAD", original}} {
+		resp := do(t, s, "GET", endpoint+tc.query, nil)
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || string(got) != tc.want {
+			t.Fatalf("table %q: status %d, body %q, error %v", tc.query, resp.StatusCode, got, err)
+		}
+		if resp.Header.Get("Content-Type") != "text/csv; charset=utf-8" || resp.Header.Get("X-Partial") != "" ||
+			resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected headers: %v", resp.Header)
+		}
+	}
+	// A table over the cap sends its start rather than nothing.
+	big := bytes.Repeat([]byte("x,y\n"), maxRawBytes/4+1)
+	if err := os.WriteFile(path, big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp := do(t, s, "GET", endpoint, nil)
+	got, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != 200 || resp.Header.Get("X-Partial") != "true" || !bytes.Equal(got, big[:maxRawBytes]) {
+		t.Fatalf("large table: status %d, partial %q, %d bytes, error %v", resp.StatusCode, resp.Header.Get("X-Partial"), len(got), err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "data.tsv"), []byte("a\tb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp = do(t, s, "GET", "/api/projects/"+itoa(p.ID)+"/raw?path=data.tsv", nil)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/tab-separated-values; charset=utf-8" {
+		t.Fatalf("tsv: status %d, type %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+}

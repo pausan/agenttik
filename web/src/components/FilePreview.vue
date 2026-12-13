@@ -17,7 +17,7 @@
    replacement.
 
    Raster images and fonts have no text to follow: their bytes come from the
-   raw endpoint. FontPreview registers a face only while it is displayed.
+   raw endpoint, as do the rows of a table too large for the file endpoint. FontPreview registers a face only while it is displayed.
    Videos and sounds stream from their own endpoint, in ranges, through
    VideoPreview.
 
@@ -70,11 +70,14 @@ const markdown = computed(() => /\.(md|markdown)$/i.test(props.tab.path));
 const code = computed(() => markdown.value ? "" : highlight(text.value, largeFile(text.value) ? "" : langOf(props.tab.path)));
 
 const svg = computed(() => "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text.value));
-const pdfURL = computed(() => {
+const fileURL = computed(() => {
   const { tab } = props;
   const rev = tab.commit && /^deleted file mode /m.test(tab.diff || "") ? tab.commit + "^" : tab.commit;
   return rawURL(tab, rev);
 });
+// A table cut off at the file endpoint's 2 MiB reads more from the raw one.
+// Such a tab is read-only, so there are no edits for the table to follow.
+const tableURL = computed(() => props.tab.partial ? fileURL.value : "");
 </script>
 
 <template>
@@ -104,9 +107,9 @@ const pdfURL = computed(() => {
 
   <VideoPreview v-else-if="isVideo(tab.path) || isAudio(tab.path)" :tab="tab" @dimensions="emit('dimensions', $event)" />
 
-  <PdfPreview v-else-if="isPDF(tab.path)" :src="pdfURL" :key="pdfURL" />
+  <PdfPreview v-else-if="isPDF(tab.path)" :src="fileURL" :key="fileURL" />
 
-  <CsvPreview v-else-if="/\.(csv|tsv)$/i.test(tab.path)" :key="tab.id" :text="text" />
+  <CsvPreview v-else-if="/\.(csv|tsv)$/i.test(tab.path)" :key="tab.id" :text="text" :src="tableURL" />
 
   <MarkdownContent v-else-if="markdown" class="markdown w-full px-8 py-5" :text="text" :base-path="tab.path" />
 

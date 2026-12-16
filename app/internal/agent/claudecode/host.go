@@ -7,6 +7,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pausan/agenttik/app/internal/agent"
 )
@@ -29,7 +30,14 @@ type host struct {
 	// can still leave background work running. The first prompt is not
 	// among them: a reply to it is proof it was taken, echo or not.
 	waiting []string
+	// armed counts the delayed closes keepOpen arms; one still current when
+	// it fires closes the input, and disarm makes any pending one stale.
+	armed uint64
 }
+
+// heldGrace is how long a reply's end waits for the CLI to start on a task
+// notification it held back. It starts at once (about 20 ms, with 2.1.333).
+var heldGrace = 2 * time.Second
 
 func (h *host) send(v any) error {
 	h.mu.Lock()
@@ -68,21 +76,45 @@ func (h *host) closeLocked() {
 // keepOpen reports whether the input stays open for follow-ups after a
 // reply: it does while tasks run or a follow-up written to it has not been
 // taken yet, and is closed otherwise. Checked under the same lock as writes,
-// so a prompt is either written before the close or refused. An input closed
-// already stays closed, even when the CLI goes on to start more work — a task
-// notification it held back can start another reply — because a prompt
-// written to it would be refused.
-func (h *host) keepOpen(tasksRunning bool) bool {
+// so a prompt is either written before the close or refused.
+//
+// held says a task ended during the reply. The CLI may be holding its
+// notification back until the reply is out, and then answers it as a new
+// reply, which can start more tasks. Closing now would leave that work
+// running with no way to reach it, so the input stays open for heldGrace and
+// closes then unless a new reply has started (disarm) or a follow-up waits.
+// An input closed already stays closed: a prompt written to it is refused.
+func (h *host) keepOpen(tasksRunning, held bool) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.armed++
 	if h.closed {
 		return false
 	}
 	if tasksRunning || len(h.waiting) > 0 {
 		return true
 	}
+	if held {
+		armed := h.armed
+		time.AfterFunc(heldGrace, func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.armed == armed && len(h.waiting) == 0 {
+				h.closeLocked()
+			}
+		})
+		return true
+	}
 	h.closeLocked()
 	return false
+}
+
+// disarm cancels a delayed close: the CLI has started another reply, and the
+// result that ends it decides again.
+func (h *host) disarm() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.armed++
 }
 
 // took matches a prompt the CLI echoed back against the oldest follow-up

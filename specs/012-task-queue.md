@@ -45,7 +45,9 @@ say which:
 - **Force send**, when the task is running its own turn. A provider takes one
   prompt at a time, so that turn really is in the way: it is cancelled and the
   prompt starts as it exits. Only that task's turn — the rest of the project
-  keeps going.
+  keeps going. A turn whose last reply is out is ending by itself and gets 5
+  seconds to do so; one still going after that (the CLI found more work after
+  its input closed, see [003](003-providers.md)) is cancelled then.
 - **Send now** again when that turn only waits on background tasks and takes
   prompts ([083](083-background-tasks.md)): the prompt joins the turn and
   nothing is cancelled. The request then answers at once with
@@ -61,7 +63,9 @@ fails.
 
 The runner holds one forced prompt per *task*, claimed by that task's turn as
 it releases, and the project dispatch lock keeps it from racing the scheduler
-draining the same project.
+draining the same project. Force send again on the prompt already claimed
+cancels the turn at once and answers `202`; on another prompt of the same task
+it is refused with 409 until the first has started.
 
 `POST /api/sessions/:id/queue/force` answers once the prompt has started, or
 with the reason it could not (a failed launch, a prompt deleted meanwhile).

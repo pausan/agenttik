@@ -65,17 +65,24 @@ func (h *host) closeLocked() {
 	}
 }
 
-// closeIfTaken closes the input unless a follow-up written to it has not been
-// taken yet, and reports whether it did. Checked under the same lock as
-// writes, so a prompt is either written before the close or refused.
-func (h *host) closeIfTaken() bool {
+// keepOpen reports whether the input stays open for follow-ups after a
+// reply: it does while tasks run or a follow-up written to it has not been
+// taken yet, and is closed otherwise. Checked under the same lock as writes,
+// so a prompt is either written before the close or refused. An input closed
+// already stays closed, even when the CLI goes on to start more work — a task
+// notification it held back can start another reply — because a prompt
+// written to it would be refused.
+func (h *host) keepOpen(tasksRunning bool) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.waiting) > 0 {
+	if h.closed {
 		return false
 	}
+	if tasksRunning || len(h.waiting) > 0 {
+		return true
+	}
 	h.closeLocked()
-	return true
+	return false
 }
 
 // took matches a prompt the CLI echoed back against the oldest follow-up

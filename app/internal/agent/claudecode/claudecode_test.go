@@ -482,6 +482,37 @@ func TestParseUsesLatestBackgroundTaskStates(t *testing.T) {
 	}
 }
 
+// A task that ends while the agent is replying can have its notification held
+// back by the CLI until that reply is out: the reply ends with nothing running,
+// stdin closes, and the CLI then answers the notification and may start more
+// tasks. Its input is gone, so later replies must not offer to take prompts.
+func TestParseOffersNoFollowUpOnceStdinClosed(t *testing.T) {
+	stdin := &pipe{}
+	p := streamParser{host: &host{w: stdin}, subagents: map[string]struct{}{}}
+	out := make(chan agent.Event, 16)
+	last := func(lines ...string) agent.Event {
+		t.Helper()
+		var ev agent.Event
+		for _, line := range lines {
+			p.handleLine([]byte(line), out)
+		}
+		for len(out) > 0 {
+			ev = <-out
+		}
+		return ev
+	}
+	result := `{"type":"result","subtype":"success","usage":{}}`
+	done := last(`{"type":"system","subtype":"task_started","task_id":"b1","task_type":"local_bash","is_backgrounded":true}`,
+		`{"type":"system","subtype":"task_notification","task_id":"b1","status":"failed"}`, result)
+	if done.FollowUp != nil || !stdin.closed {
+		t.Fatalf("reply with nothing running: %+v closed=%v", done, stdin.closed)
+	}
+	done = last(`{"type":"system","subtype":"task_started","task_id":"b2","task_type":"local_bash","is_backgrounded":true}`, result)
+	if done.Type != agent.EventDone || done.FollowUp != nil {
+		t.Fatalf("reply after stdin closed offered a follow-up: %+v", done)
+	}
+}
+
 func TestParseWaitsForTaskStartedWithoutTaskList(t *testing.T) {
 	stdin := &pipe{}
 	p := streamParser{host: &host{w: stdin}, subagents: map[string]struct{}{}}

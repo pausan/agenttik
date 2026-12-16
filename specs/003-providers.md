@@ -185,6 +185,14 @@ plain reply even if the CLI echoes nothing. The turn ends when the
 CLI exits; Stop kills the CLI and its tasks. Closing stdin earlier makes the
 CLI kill the tasks and never wake the agent. A prompt written after the close
 is refused and starts the next turn.
+
+The close can come too early. A task that ends while the agent replies can
+have its notification held back by the CLI until that reply is out (seen with
+2.1.333): the reply ends with nothing running, stdin closes, and the CLI then
+answers the notification, which may start more tasks and keep the process
+going for a long time. A closed stdin stays closed, so no later result offers
+a `FollowUp`: the turn does not take prompts, and says so. Force send stops it
+after a short grace ([012](012-task-queue.md)).
 Each result's `usage` covers its own reply and is summed; `total_cost_usd` is
 already the process total, so the last one is kept. The runner stores each
 reply as its own message.

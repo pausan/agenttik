@@ -143,6 +143,7 @@ func TestQuartzLive(t *testing.T) {
 		if reason := q.ControlReason(); reason != "" {
 			t.Skip(reason)
 		}
+		t.Logf("at the screen: %v", onConsole())
 		x0, y0, _, _ := d.Cursor()
 		defer d.Move(x0, y0) //nolint:errcheck
 		if err := d.Move(200, 100); err != nil {
@@ -185,7 +186,8 @@ func hasOpaque(rgba []byte) bool {
 	return false
 }
 
-// flagsState is the modifiers the system believes held.
+// flagsState is the modifiers this session believes held, whether they came
+// from the keyboard or were posted to the session.
 func flagsState() uint64 {
 	lib, err := purego.Dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", purego.RTLD_GLOBAL)
 	if err != nil {
@@ -193,7 +195,7 @@ func flagsState() uint64 {
 	}
 	var state func(int32) uint64
 	purego.RegisterLibFunc(&state, lib, "CGEventSourceFlagsState")
-	return state(1) // kCGEventSourceStateHIDSystemState
+	return state(0) // kCGEventSourceStateCombinedSessionState
 }
 
 func TestSoundSamplesClampTo16Bits(t *testing.T) {

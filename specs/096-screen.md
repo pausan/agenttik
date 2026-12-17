@@ -104,6 +104,12 @@ HIToolbox and AppKit through purego, so it builds without cgo like the rest:
   Accessibility is needed for input: without it macOS drops posted events, so
   input fails, and `GET /api/screen` carries the reason as `control`. It is
   asked again at most every two seconds until allowed.
+- **Session:** input goes to agenttik's own login session. At the screen,
+  events enter as if from the keyboard and mouse (`kCGHIDEventTap`). Those
+  reach whoever is at the screen, so a session in the background, such as a
+  second user's Screen Sharing login, posts to the session instead
+  (`kCGSessionEventTap`). `CGSessionCopyCurrentDictionary` says which, read
+  again when two seconds old, so a user switch is followed.
 - **Capture:** a `CGDisplayStream` at the display's size in pixels, BGRA,
   without the pointer, at most 30 frames a second. It delivers a frame only
   when the screen changes, and each frame bumps the change count. The newest

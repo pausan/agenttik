@@ -46,6 +46,7 @@ type page struct {
 	conn      *xgb.Conn
 	win       xproto.Window
 	gc, white xproto.Gcontext
+	red       xproto.Gcontext // words, which always change what is under them
 }
 
 func newPage(t *testing.T) *page {
@@ -60,6 +61,8 @@ func newPage(t *testing.T) *page {
 	xproto.CreateGC(conn, p.gc, xproto.Drawable(p.win), xproto.GcForeground, []uint32{0x202020})
 	p.white, _ = xproto.NewGcontextId(conn)
 	xproto.CreateGC(conn, p.white, xproto.Drawable(p.win), xproto.GcForeground, []uint32{scr.WhitePixel})
+	p.red, _ = xproto.NewGcontextId(conn)
+	xproto.CreateGC(conn, p.red, xproto.Drawable(p.win), xproto.GcForeground, []uint32{0xd03030})
 	return p
 }
 
@@ -83,7 +86,8 @@ func (p *page) scroll(frame int) {
 func (p *page) word(frame int) {
 	x := 40 + (frame*47)%1700
 	y := 100 + (frame/36)%40*22
-	p.fill([]xproto.Rectangle{{X: int16(x), Y: int16(y), Width: 40, Height: 12}})
+	xproto.PolyFillRectangle(p.conn, xproto.Drawable(p.win), p.red, []xproto.Rectangle{{X: int16(x), Y: int16(y), Width: 40, Height: 12}})
+	xproto.GetInputFocus(p.conn).Reply() //nolint:errcheck // flush
 }
 
 func (p *page) fill(rects []xproto.Rectangle) {

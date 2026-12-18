@@ -174,6 +174,12 @@ type Message struct {
 	ID   string `json:"id,omitempty"`
 	// Packets are base64 Opus packets of 20 ms each, the first numbered Seq.
 	Packets []string `json:"a,omitempty"`
+
+	// For measurements, never sent: a refinement of a still screen, the
+	// quantizer and the PSNR (when measurePSNR asks for it).
+	refine bool
+	q      int
+	psnr   float64
 }
 
 // Band is one horizontal strip of a JPEG frame.
@@ -425,6 +431,7 @@ func (v *Viewer) run(ctx context.Context) {
 				continue
 			}
 			msg.SW, msg.SH = enc.Size()[0], enc.Size()[1]
+			msg.refine = true
 			if !v.sendFrame(ctx, msg, size, kbps) {
 				return
 			}
@@ -557,6 +564,9 @@ type frameEncoder interface {
 	Close()
 }
 
+// measurePSNR has encoders measure every frame's PSNR, for measurements.
+var measurePSNR bool
+
 func newFrameEncoder(codec string, w, h int) (frameEncoder, error) {
 	if codec == "jpeg" {
 		return &jpegEncoder{w: w, h: h}, nil
@@ -570,7 +580,7 @@ func newFrameEncoder(codec string, w, h int) (frameEncoder, error) {
 	if w > 2560 || h > 1600 {
 		scale = 2
 	}
-	enc, err := vpx.NewEncoder(w, h, vpx.Options{Codec: c, Scale: scale, I444: i444})
+	enc, err := vpx.NewEncoder(w, h, vpx.Options{Codec: c, Scale: scale, I444: i444, PSNR: measurePSNR})
 	if err != nil {
 		return nil, err
 	}
@@ -634,7 +644,7 @@ func (e *vpxEncoder) message(frame []byte, isKey bool, err error) (Message, int,
 		return Message{}, 0, err
 	}
 	return Message{Type: "frame", Key: isKey, W: e.enc.Width, H: e.enc.Height,
-		Data: base64.StdEncoding.EncodeToString(frame)}, len(frame), nil
+		Data: base64.StdEncoding.EncodeToString(frame), q: e.enc.Q, psnr: e.enc.PSNR}, len(frame), nil
 }
 
 // ErrNotViewing is the answer for input to a viewer that has gone.

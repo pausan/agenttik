@@ -2,7 +2,6 @@ package screen
 
 import (
 	"math/rand/v2"
-	"sync"
 	"testing"
 	"time"
 
@@ -116,75 +115,28 @@ func TestRateFitsASlowLink(t *testing.T) {
 		}
 	}()
 
-	type delivery struct {
-		seq   uint64
-		bytes int
-		sent  time.Time
-	}
-	queue := make(chan delivery, 30)
-	linkDone := make(chan struct{})
-	var acks sync.WaitGroup
-	defer func() { close(queue); <-linkDone; acks.Wait() }()
-	var mu sync.Mutex
-	var delivered []delivery // what arrived, with arrival in sent
-	var worst time.Duration
-	go func() { // the link: one frame at a time, at its rate
-		defer close(linkDone)
-		free := time.Now()
-		for d := range queue {
-			start := d.sent.Add(oneWay)
-			if free.After(start) {
-				start = free
-			}
-			done := start.Add(time.Duration(float64(d.bytes*8) / link * float64(time.Second)))
-			free = done
-			time.Sleep(time.Until(done))
-			mu.Lock()
-			worst = max(worst, done.Sub(d.sent)-oneWay)
-			delivered = append(delivered, delivery{seq: d.seq, bytes: d.bytes, sent: done})
-			var recent int
-			var first time.Time
-			for _, x := range delivered {
-				if done.Sub(x.sent) <= time.Second {
-					if first.IsZero() {
-						first = x.sent
-						continue
-					}
-					recent += x.bytes
-				}
-			}
-			mu.Unlock()
-			recv := 0.0
-			if done.After(first) {
-				recv = float64(recent*8) / done.Sub(first).Seconds() / 1000
-			}
-			v.Received(d.seq, float64(done.UnixNano())/1e6, recv)
-			seq := d.seq
-			acks.Add(1)
-			time.AfterFunc(oneWay, func() { defer acks.Done(); v.Ack(seq) })
-		}
-	}()
-
+	l := newSimLink(v, link, oneWay)
+	defer l.close()
 	deadline := time.After(8 * time.Second)
 	measureFrom := time.Now().Add(4 * time.Second)
 	for {
 		select {
 		case msg := <-v.Messages():
-			if msg.Type != "frame" {
-				continue
+			if msg.Type == "frame" {
+				l.send(msg)
 			}
-			queue <- delivery{seq: msg.Seq, bytes: len(msg.Data) * 3 / 4, sent: time.Now()}
 		case <-deadline:
-			mu.Lock()
-			defer mu.Unlock()
 			var bytes, frames int
-			for _, d := range delivered {
-				if d.sent.After(measureFrom) {
-					bytes += d.bytes
+			for _, f := range l.frames() {
+				if f.arrived.After(measureFrom) {
+					bytes += f.bytes
 					frames++
 				}
 			}
 			secs := time.Since(measureFrom).Seconds()
+			l.mu.Lock()
+			worst := l.worst
+			l.mu.Unlock()
 			v.mu.Lock()
 			kbps, fps := v.rate.kbps, v.rate.fps()
 			v.mu.Unlock()

@@ -49,7 +49,7 @@ Settings come from measurements of 1080p desktop video (scrolling and typing):
 | A still screen refined once (VP9) | After a full-screen scroll at 8 Mbps, one frame at quantizer 4 lifts 44.9 dB to 50.0 for about 130 KB; a second pass adds 0.3 dB |
 | VP9 speed 8, screen tuning, `aq-mode 3`, row multithreading | About 30% smaller than VP8 when scrolling, at equal SSIM |
 | VP8 speed 12, static threshold 100 | Above 12, quality falls apart in motion and bitrate doubles |
-| No lookahead, keyframes only on request | Lowest latency; a keyframe costs 10–30× a delta |
+| No lookahead, keyframes only on request | Lowest latency; a keyframe costs 10–30× a delta. VP9's one-pass constant quality ignores the disabled keyframe mode and starts one every `kf_max_dist` frames (128 by default), so that is set out of reach |
 | Up to 4 threads | 1080p scrolling encodes in about 10 ms a frame, conversion included |
 
 `go test ./app/internal/screen/vpx -bench .` checks keyframes, a first

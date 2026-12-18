@@ -97,6 +97,24 @@ func TestEncodeHalvesLargeScreens(t *testing.T) {
 	}
 }
 
+// A long stream has no keyframes but the first: VP9's one-pass constant
+// quality used to start one every 128 frames, each 10-30 times a delta.
+func TestNoKeyframesUnasked(t *testing.T) {
+	needLibrary(t)
+	for _, codec := range []int{VP8, VP9} {
+		enc, err := NewEncoder(320, 200, Options{Codec: codec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 300; i++ {
+			if _, key, err := enc.Encode(screenBGRA(320, 200, i*2), 320*4, 33, i == 0); err != nil || key != (i == 0) {
+				t.Fatalf("VP%d frame %d: key %v, %v", codec, i, key, err)
+			}
+		}
+		enc.Close()
+	}
+}
+
 // Any scale from 1 to 4 divides each side; a still screen's PSNR is
 // reported when asked, and the quantizer always.
 func TestEncodeScalesAndReports(t *testing.T) {

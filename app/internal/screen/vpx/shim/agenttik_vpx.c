@@ -88,7 +88,11 @@ EXPORT avx *avx_open(int codec, int src_w, int src_h, int scale, int threads,
   cfg.rc_buf_initial_sz = 500;
   cfg.rc_buf_optimal_sz = 600;
   // Keyframes only when asked: at the start and after a viewer resyncs.
+  // VP9's one-pass constant quality ignores the mode and still starts one
+  // every kf_max_dist frames (128 by default), so that is put out of reach.
   cfg.kf_mode = VPX_KF_DISABLED;
+  cfg.kf_min_dist = 0;
+  cfg.kf_max_dist = 1 << 30;
 
   avx *e = calloc(1, sizeof(avx));
   if (!e) {

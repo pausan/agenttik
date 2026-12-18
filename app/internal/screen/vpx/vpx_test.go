@@ -176,7 +176,7 @@ func TestRefineAddsDetailThenSettles(t *testing.T) {
 			}
 		}
 		plain, _, _ := enc.Encode(screen, 640*4, 33, false)
-		refined, err := enc.Refine(300, 4, 0)
+		refined, err := enc.Refine(300, 4)
 		if err != nil || len(refined) <= 2*len(plain) {
 			t.Fatalf("444 %v: refined %d bytes against %d unrefined, %v", i444, len(refined), len(plain), err)
 		}

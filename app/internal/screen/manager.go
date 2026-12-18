@@ -132,6 +132,7 @@ type Viewer struct {
 	rate     *rateControl
 	received uint64
 	wantKey  bool
+	quality  string            // the preset, a key of qualities
 	keys     map[string]uint32 // held keys by KeyboardEvent.code
 	buttons  map[int]bool
 
@@ -196,9 +197,27 @@ const (
 	frameRate     = 30
 	frameInterval = time.Second / frameRate
 	ackTimeout    = 2 * time.Second
-	// A screen still for this long is encoded once more at higher quality.
+	// A screen still for this long starts to be refined.
 	settleDelay = 300 * time.Millisecond
 )
+
+// refineRungs are the quantizers a still screen is refined through, one step
+// at a time and each only once the last has crossed the link. Each step is
+// small, so a change just after one waits little, and a step not yet sent is
+// dropped. Going down in steps costs about as much as one jump to the finest:
+// at 1080p, 34-52 KB in all against 34-44 KB, but no step above 21 KB.
+var refineRungs = []int{24, 16, 10, 6, 4}
+
+// nextRung is the next quantizer finer than held and no finer than floor, or
+// 0 when there is none.
+func nextRung(held, floor int) int {
+	for _, q := range refineRungs {
+		if q < held && q >= floor {
+			return q
+		}
+	}
+	return 0
+}
 
 // Watch starts a viewer. codec is the client's preference; the hello
 // message says what it gets.
@@ -221,7 +240,7 @@ func (m *Manager) Watch(codec string) (*Viewer, error) {
 	v := &Viewer{
 		ID: hex.EncodeToString(id), m: m, d: d, codec: codec,
 		out: make(chan Message, 4), cancel: cancel, done: make(chan struct{}),
-		wake: make(chan struct{}, 1), wantKey: true, ackedAt: time.Now(), rate: newRateControl(time.Now()),
+		wake: make(chan struct{}, 1), wantKey: true, quality: "auto", ackedAt: time.Now(), rate: newRateControl(time.Now()),
 		keys: map[string]uint32{}, buttons: map[int]bool{},
 	}
 	m.mu.Lock()
@@ -313,6 +332,23 @@ func (v *Viewer) RequestKey() {
 	v.poke()
 }
 
+// SetQuality switches the viewer to another preset, a key of qualities;
+// unknown names are ignored. The stream starts again from a keyframe.
+func (v *Viewer) SetQuality(name string) {
+	if _, ok := qualities[name]; !ok {
+		return
+	}
+	v.mu.Lock()
+	changed := v.quality != name
+	if changed {
+		v.quality, v.wantKey = name, true
+	}
+	v.mu.Unlock()
+	if changed {
+		v.poke()
+	}
+}
+
 func (v *Viewer) poke() {
 	select {
 	case v.wake <- struct{}{}:
@@ -364,6 +400,7 @@ func (v *Viewer) run(ctx context.Context) {
 	}
 	var (
 		enc        frameEncoder
+		encQuality string // the preset enc was made for
 		buf, prev  []byte
 		changes    = v.d.Changes() - 1
 		cx, cy     = -1, -1
@@ -371,7 +408,7 @@ func (v *Viewer) run(ctx context.Context) {
 		shapeKnown bool
 		last       time.Time // when the last frame was grabbed
 		pacing     bool      // waiting out the frame interval
-		refine     bool      // the last frame has not been refined yet
+		held       int       // the quantizer the viewer's picture has, 0 when it cannot be refined
 	)
 	defer func() {
 		if enc != nil {
@@ -385,7 +422,7 @@ func (v *Viewer) run(ctx context.Context) {
 	pace.Stop()
 	defer pace.Stop()
 	// What moved was encoded for motion. Once the screen stops, it is
-	// encoded once more at higher quality, as remote desktops do.
+	// encoded again at higher quality, step by step, as remote desktops do.
 	settle := time.NewTimer(settleDelay)
 	settle.Stop()
 	defer settle.Stop()
@@ -413,28 +450,37 @@ func (v *Viewer) run(ctx context.Context) {
 			}
 			continue
 		case <-settle.C:
-			if !refine || v.d.Changes() != changes {
+			if held == 0 || v.d.Changes() != changes {
 				continue
 			}
 			if !v.ready() {
-				settle.Reset(settleDelay)
+				settle.Reset(frameInterval)
 				continue
 			}
-			refine = false
 			v.mu.Lock()
 			kbps := int(v.rate.kbps)
 			v.mu.Unlock()
-			ms := int(time.Since(last).Milliseconds())
-			last = time.Now()
-			msg, size, err := enc.Refine(prev, ms, kbps)
-			if err != nil || size == 0 {
+			q := nextRung(held, qualities[encQuality].refineFloor(kbps))
+			if q == 0 {
+				held = 0
 				continue
 			}
+			ms := int(time.Since(last).Milliseconds())
+			last = time.Now()
+			msg, size, err := enc.Refine(ms, q)
+			if err != nil || size == 0 {
+				held = 0
+				continue
+			}
+			held = q
 			msg.SW, msg.SH = enc.Size()[0], enc.Size()[1]
 			msg.refine = true
 			if !v.sendFrame(ctx, msg, size, kbps) {
 				return
 			}
+			// The next step waits until this one has crossed the link at the
+			// cap, so steps never queue behind each other.
+			settle.Reset(max(frameInterval, time.Duration(size*8)*time.Millisecond/time.Duration(max(kbps, 1))))
 			continue
 		case <-pace.C:
 			pacing = false
@@ -446,7 +492,7 @@ func (v *Viewer) run(ctx context.Context) {
 			continue
 		}
 		v.mu.Lock()
-		key := v.wantKey
+		key, preset := v.wantKey, v.quality
 		v.mu.Unlock()
 		now := v.d.Changes()
 		if now == changes && !key {
@@ -471,14 +517,15 @@ func (v *Viewer) run(ctx context.Context) {
 		}
 		last = time.Now()
 		buf = pix
-		if enc == nil || enc.Size() != [2]int{w, h} {
+		if enc == nil || enc.Size() != [2]int{w, h} || encQuality != preset {
 			if enc != nil {
 				enc.Close()
 			}
-			if enc, err = newFrameEncoder(v.codec, w, h); err != nil {
+			if enc, err = newFrameEncoder(v.codec, w, h, qualities[preset]); err != nil {
 				v.codec = "jpeg"
-				enc, _ = newFrameEncoder("jpeg", w, h)
+				enc, _ = newFrameEncoder("jpeg", w, h, qualities[preset])
 			}
+			encQuality = preset
 			key, prev = true, nil
 		}
 		if !key && prev != nil && bytes.Equal(prev, pix) {
@@ -501,7 +548,7 @@ func (v *Viewer) run(ctx context.Context) {
 		if !v.sendFrame(ctx, msg, size, kbps) {
 			return
 		}
-		refine = true
+		held = msg.q
 		settle.Reset(settleDelay)
 	}
 }
@@ -558,29 +605,25 @@ type frameEncoder interface {
 	Encode(pix, prev []byte, ms int, key bool) (msg Message, size int, err error)
 	// SetKbps holds the stream to about kbps; JPEG does it with quality.
 	SetKbps(kbps int)
-	// Refine encodes the last screen again at higher quality, within what
-	// kbps allows; size 0 when the encoder has nothing to add.
-	Refine(pix []byte, ms, kbps int) (msg Message, size int, err error)
+	// Refine encodes the last screen again, no worse than quantizer maxQ;
+	// size 0 when the encoder has nothing to add.
+	Refine(ms, maxQ int) (msg Message, size int, err error)
 	Close()
 }
 
 // measurePSNR has encoders measure every frame's PSNR, for measurements.
 var measurePSNR bool
 
-func newFrameEncoder(codec string, w, h int) (frameEncoder, error) {
+func newFrameEncoder(codec string, w, h int, q quality) (frameEncoder, error) {
 	if codec == "jpeg" {
-		return &jpegEncoder{w: w, h: h}, nil
+		return &jpegEncoder{w: w, h: h, top: q.jpeg}, nil
 	}
 	c := vpx.VP9
 	if codec == "vp8" {
 		c = vpx.VP8
 	}
 	i444 := codec == "vp9-444"
-	scale := 1
-	if w > 2560 || h > 1600 {
-		scale = 2
-	}
-	enc, err := vpx.NewEncoder(w, h, vpx.Options{Codec: c, Scale: scale, I444: i444, PSNR: measurePSNR})
+	enc, err := vpx.NewEncoder(w, h, vpx.Options{Codec: c, Scale: q.scale(w, h), I444: i444, CRF: q.crf, PSNR: measurePSNR})
 	if err != nil {
 		return nil, err
 	}
@@ -618,14 +661,16 @@ func (e *vpxEncoder) Encode(pix, _ []byte, ms int, key bool) (Message, int, erro
 	return e.message(frame, isKey, err)
 }
 
-func (e *vpxEncoder) Refine(pix []byte, ms, kbps int) (Message, int, error) {
-	frame, err := e.enc.Refine(ms, refineQ(kbps), 0)
+func (e *vpxEncoder) Refine(ms, maxQ int) (Message, int, error) {
+	frame, err := e.enc.Refine(ms, maxQ)
 	return e.message(frame, false, err)
 }
 
-// refineQ is the quantizer a still screen is refined to: a whole 1080p
-// screen just scrolled costs about 130 KB at 4, 40-60 KB at 10 and 45 KB at
-// 16 on a 1 Mbit/s cap, so each stays near half a second of the link.
+// refineQ is the sharpest quantizer a still screen is refined to at a cap
+// of kbps, unless the preset says otherwise: a whole 1080p screen just
+// scrolled costs about 130 KB at 4, 40-60 KB at 10 and 45 KB at 16 on a
+// 1 Mbit/s cap, so all the steps together stay near half a second of the
+// link.
 func refineQ(kbps int) int {
 	switch {
 	case kbps >= 4000:

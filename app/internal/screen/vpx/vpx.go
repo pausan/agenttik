@@ -39,7 +39,7 @@ const (
 	// starved VP9 to 31 dB where 250 ms gives 51 dB at any cap.
 	keyMs = 250
 
-	shimABI = 4 // avx_abi in shim/agenttik_vpx.c
+	shimABI = 5 // avx_abi in shim/agenttik_vpx.c
 )
 
 var (
@@ -47,7 +47,7 @@ var (
 	loadErr  error
 
 	avxOpen   func(codec, w, h, scale, threads, kbps, crf, speed, flags int32) uintptr
-	avxEncode func(e uintptr, bgra unsafe.Pointer, stride, ms, forceKey, maxQ, speed int32, out *unsafe.Pointer, stats *[3]int32) int32
+	avxEncode func(e uintptr, bgra unsafe.Pointer, stride, ms, forceKey, maxQ int32, out *unsafe.Pointer, stats *[3]int32) int32
 	avxClose  func(e uintptr)
 	avxKbps   func(e uintptr, kbps int32) int32
 	avxError  func() string
@@ -203,24 +203,23 @@ func (e *Encoder) Encode(bgra []byte, stride, ms int, forceKey bool) (frame []by
 	if len(bgra) == 0 {
 		return nil, false, errors.New("empty screen")
 	}
-	return e.encode(unsafe.Pointer(&bgra[0]), bgra, stride, ms, forceKey, 0, 0)
+	return e.encode(unsafe.Pointer(&bgra[0]), bgra, stride, ms, forceKey, 0)
 }
 
 // Refine encodes the screen last given to Encode again, no worse than
-// quantizer maxQ (0-63) and at libvpx speed `speed` (0 for the stream's),
-// sharpening what was blurred while it moved. The encoder still holds that
-// screen, so it is not converted again. Only VP9 can: VP8 refuses a new
-// quantizer range mid-stream, and its static threshold skips blocks whose
-// source did not change.
-func (e *Encoder) Refine(ms, maxQ, speed int) (frame []byte, err error) {
+// quantizer maxQ (0-63), sharpening what was blurred while it moved. The
+// encoder still holds that screen, so it is not converted again. Only VP9
+// can: VP8 refuses a new quantizer range mid-stream, and its static
+// threshold skips blocks whose source did not change.
+func (e *Encoder) Refine(ms, maxQ int) (frame []byte, err error) {
 	if e.Codec != VP9 {
 		return nil, nil
 	}
-	frame, _, err = e.encode(nil, nil, 0, ms, false, maxQ, speed)
+	frame, _, err = e.encode(nil, nil, 0, ms, false, maxQ)
 	return frame, err
 }
 
-func (e *Encoder) encode(pix unsafe.Pointer, bgra []byte, stride, ms int, forceKey bool, maxQ, speed int) (frame []byte, key bool, err error) {
+func (e *Encoder) encode(pix unsafe.Pointer, bgra []byte, stride, ms int, forceKey bool, maxQ int) (frame []byte, key bool, err error) {
 	force := int32(0)
 	if forceKey {
 		force = 1
@@ -228,7 +227,7 @@ func (e *Encoder) encode(pix unsafe.Pointer, bgra []byte, stride, ms int, forceK
 	}
 	var out unsafe.Pointer
 	var stats [3]int32
-	n := avxEncode(e.handle, pix, int32(stride), int32(ms), force, int32(maxQ), int32(speed), &out, &stats)
+	n := avxEncode(e.handle, pix, int32(stride), int32(ms), force, int32(maxQ), &out, &stats)
 	runtime.KeepAlive(bgra)
 	if n < 0 {
 		return nil, false, fmt.Errorf("encode: %s", avxError())

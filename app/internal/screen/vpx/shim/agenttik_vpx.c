@@ -28,7 +28,6 @@ typedef struct {
   int scale; // 1-4: each side of the source divided by it
   int i444;  // full-resolution colour (VP9 profile 1) rather than 4:2:0
   int psnr;  // libvpx measures each frame's PSNR
-  int speed; // the stream's cpu-used
   int src_w, src_h;
   int64_t pts;
   uint8_t *out;
@@ -41,7 +40,7 @@ EXPORT const char *avx_error(void) { return last_error; }
 
 // avx_abi numbers the calls below. Go checks it before calling anything, so a
 // library built from an older shim is refused rather than called wrongly.
-EXPORT int avx_abi(void) { return 4; }
+EXPORT int avx_abi(void) { return 5; }
 
 // avx_open starts an encoder for a src_w x src_h screen, encoded at that size
 // divided by scale (1-4, averaging each scale x scale block). codec is 8 or
@@ -128,7 +127,6 @@ EXPORT avx *avx_open(int codec, int src_w, int src_h, int scale, int threads,
   e->scale = scale;
   e->i444 = i444;
   e->psnr = psnr;
-  e->speed = speed;
   e->src_w = src_w;
   e->src_h = src_h;
   return e;
@@ -256,15 +254,13 @@ static void to_i420(avx *e, const uint8_t *bgra, int stride) {
 // the first). bgra NULL encodes the last screen again without converting it.
 // max_q above 0 holds this frame alone to that quantizer (0-63): encoding a
 // screen that has stopped changing again this way sharpens what motion left
-// blurred. speed above 0 is this frame's cpu-used, for a frame that may take
-// longer. It answers the frame's length, 0 when the encoder produced
+// blurred. It answers the frame's length, 0 when the encoder produced
 // nothing, or -1 on failure; the bytes stay at *out until the next call.
 // stats[0] says whether the frame decodes on its own, stats[1] is the
 // quantizer it used (0-63) and stats[2] its PSNR in hundredths of a dB, 0
 // unless measured.
 EXPORT int avx_encode(avx *e, const uint8_t *bgra, int stride, int ms,
-                      int force_key, int max_q, int speed, uint8_t **out,
-                      int *stats) {
+                      int force_key, int max_q, uint8_t **out, int *stats) {
   if (bgra) {
     if (e->i444)
       to_i444(e, bgra, stride);
@@ -283,11 +279,8 @@ EXPORT int avx_encode(avx *e, const uint8_t *bgra, int stride, int ms,
       return -1;
     }
   }
-  int sped = speed > 0 && speed != e->speed;
-  if (sped) vpx_codec_control(&e->codec, VP8E_SET_CPUUSED, speed);
   vpx_codec_err_t err = vpx_codec_encode(&e->codec, &e->img, e->pts, ms,
                                          flags, VPX_DL_REALTIME);
-  if (sped) vpx_codec_control(&e->codec, VP8E_SET_CPUUSED, e->speed);
   if (held && vpx_codec_enc_config_set(&e->codec, &e->cfg) && !err)
     err = VPX_CODEC_ERROR;
   if (err) {

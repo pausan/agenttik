@@ -145,6 +145,42 @@ func TestScreenInputAppliesArrivalBeforeAcknowledgement(t *testing.T) {
 	}
 }
 
+// A quality preset on the feedback lane restarts the stream from a keyframe.
+func TestScreenInputSetsQuality(t *testing.T) {
+	s, store := newTestServer(t)
+	fakeScreen(t, s)
+	if err := store.SetScreenEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.screen.Watch("jpeg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	frame := func() screen.Message {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case msg := <-v.Messages():
+				if msg.Type == "frame" {
+					return msg
+				}
+			case <-deadline:
+				t.Fatal("no frame")
+			}
+		}
+	}
+	first := frame()
+	resp := do(t, s, "POST", "/api/screen/input", map[string]any{"viewer": v.ID, "ack": first.Seq, "quality": "low"})
+	if resp.StatusCode != 204 {
+		t.Fatalf("quality: %d", resp.StatusCode)
+	}
+	if msg := frame(); !msg.Key || msg.Seq != first.Seq+1 {
+		t.Fatalf("after a new preset: key %v, seq %d", msg.Key, msg.Seq)
+	}
+}
+
 // The whole trip a Screen tab on another machine makes: its window asks its
 // own instance for the remote profile's stream, which forwards it, and its
 // input and acknowledgements go the same way.

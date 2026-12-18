@@ -156,7 +156,8 @@ func (s *Server) streamScreen(c *fiber.Ctx) error {
 }
 
 // screenInput is a viewer's input, its acknowledgement of the frames it has
-// drawn, its request for a keyframe and whether it wants the sound. A viewer
+// drawn, its request for a keyframe, whether it wants the sound and its
+// quality preset. A viewer
 // sends input and the rest in two lanes of one request each, so input never
 // waits behind an acknowledgement.
 func (s *Server) screenInput(c *fiber.Ctx) error {
@@ -169,6 +170,7 @@ func (s *Server) screenInput(c *fiber.Ctx) error {
 		Ack      uint64         `json:"ack"`
 		Key      bool           `json:"key"`
 		Audio    *bool          `json:"audio"`
+		Quality  *string        `json:"quality"`
 		Events   []screen.Event `json:"events"`
 		Received *struct {
 			Seq  uint64  `json:"seq"`
@@ -194,6 +196,9 @@ func (s *Server) screenInput(c *fiber.Ctx) error {
 	}
 	if body.Audio != nil {
 		v.SetAudio(*body.Audio)
+	}
+	if body.Quality != nil {
+		v.SetQuality(*body.Quality)
 	}
 	if err := v.Input(body.Events); err != nil {
 		return badRequest("%v", err)

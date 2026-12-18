@@ -1,8 +1,10 @@
 package screen
 
 import (
+	"cmp"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -161,7 +163,8 @@ func measure(t *testing.T, scene, codec string) {
 // appears some time after scrolling stopped, which is when a still screen is
 // being refined. It also reports the largest frame, what refining costs and
 // the still screen's quality. AGENTTIK_SCREEN_CODEC picks the codec
-// (vp9-444 by default).
+// (vp9-444 by default), AGENTTIK_SCREEN_QUALITY the preset (auto) and
+// AGENTTIK_SCREEN_LINKS a pattern of links (1Mbps, 4Mbps, LAN).
 //
 //	AGENTTIK_SCREEN_MEASURE=1 go test ./app/internal/screen -run TestScreenLatency -v
 func TestScreenLatency(t *testing.T) {
@@ -178,6 +181,7 @@ func TestScreenLatency(t *testing.T) {
 	if codec == "" {
 		codec = "vp9-444"
 	}
+	links := regexp.MustCompile(cmp.Or(os.Getenv("AGENTTIK_SCREEN_LINKS"), "."))
 	for _, l := range []struct {
 		name   string
 		rate   float64
@@ -187,7 +191,9 @@ func TestScreenLatency(t *testing.T) {
 		{"4Mbps", 4e6, 20 * time.Millisecond},
 		{"LAN", 200e6, time.Millisecond},
 	} {
-		t.Run(l.name, func(t *testing.T) { latency(t, codec, l.rate, l.oneWay) })
+		if links.MatchString(l.name) {
+			t.Run(l.name, func(t *testing.T) { latency(t, codec, l.rate, l.oneWay) })
+		}
 	}
 }
 
@@ -199,6 +205,8 @@ func latency(t *testing.T, codec string, rate float64, oneWay time.Duration) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	preset := cmp.Or(os.Getenv("AGENTTIK_SCREEN_QUALITY"), "auto")
+	v.SetQuality(preset)
 	l := newSimLink(v, rate, oneWay)
 	pumped := make(chan struct{})
 	go func() {
@@ -313,6 +321,6 @@ func latency(t *testing.T, codec string, rate float64, oneWay time.Duration) {
 	for _, x := range stillPSNR {
 		psnr += x / float64(len(stillPSNR))
 	}
-	t.Logf("%s: scroll p50 %v p95 %v | word after stop (worst)%s | largest frame %d KB | %d refines, %d KB, largest %d KB | still %.1f dB | cap %.0f kbps",
-		codec, pct(0.5), pct(0.95), sb.String(), biggest/1024, refines, refineBytes/1024, refineBiggest/1024, psnr, kbps)
+	t.Logf("%s %s: scroll p50 %v p95 %v | word after stop (worst)%s | largest frame %d KB | %d refines, %d KB, largest %d KB | still %.1f dB | cap %.0f kbps",
+		codec, preset, pct(0.5), pct(0.95), sb.String(), biggest/1024, refines, refineBytes/1024, refineBiggest/1024, psnr, kbps)
 }

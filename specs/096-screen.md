@@ -360,6 +360,26 @@ at once receives. On a Ryzen AI 9 365:
 Grabbing a 1080p screen over MIT-SHM takes 0.9 ms, comparing it with the last
 0.2 ms, and VP9-encoding an unchanged one 3.6 ms.
 
+`AGENTTIK_SCREEN_MEASURE=1 go test ./app/internal/screen -run TestScreenLatency -v`
+sends the stream of a 1080p Xvfb through a simulated link (`simLink`: one
+frame at a time at the link's rate, acknowledged after the one-way delay)
+and reports how long changes take to arrive: each frame of a scroll, and a
+red word drawn 100–900 ms after a scroll stops, while the screen is being
+refined. `AGENTTIK_SCREEN_QUALITY` picks the preset, `AGENTTIK_SCREEN_LINKS`
+the links. VP9 4:4:4, Auto, worst case per row:
+
+| Link | Scroll p50 / p95 | Word after a scroll stops | Largest frame |
+|------|------------------|---------------------------|---------------|
+| 1 Mbit/s, 50 ms each way | 89 / 109 ms | 75–101 ms | 8 KB |
+| 4 Mbit/s, 20 ms | 44 / 62 ms | 43–60 ms | 8 KB |
+| LAN, 1 ms | 18 / 40 ms | 24–32 ms | 10 KB |
+
+Before stepped refinement, the keyframe fix and the rate changes, the 1
+Mbit/s link measured 96 ms / 1.16 s while scrolling and up to 711 ms for a
+word, with 150–170 KB frames. This page is cheap to encode, so Low and High
+measure about the same as Auto here; Low pays off where a busy screen fills
+the link.
+
 Tests use `screen.Fake`: frames only on change, changed bands only, keyframes
 on request, refinement of a still VP9 screen in finer steps and none for
 VP8 or JPEG, a new preset's keyframe at its size,

@@ -59,10 +59,14 @@ export function decodeBase64(text) {
 
 /* ------------------------------------------------------------------ input */
 
-/* InputQueue keeps one request in flight. What happens meanwhile joins the
-   next one: pointer moves collapse into the latest, since only where the
-   pointer ends up matters, and the acknowledgement is always the newest.
-   `send(body)` performs the request; it is injectable for tests. */
+/* InputQueue sends a viewer's input and its feedback in two lanes, each
+   with one request in flight. Input goes at once, even while feedback is on
+   its way, so a key never waits a round trip behind an acknowledgement; and
+   since its lane holds one request at a time, events arrive in order. What
+   happens meanwhile joins the lane's next request: pointer moves collapse
+   into the latest, since only where the pointer ends up matters, and the
+   acknowledgement is always the newest. `send(body)` performs the request;
+   it is injectable for tests. */
 export class InputQueue {
   constructor(send = postInput) {
     this.send = send;
@@ -73,7 +77,8 @@ export class InputQueue {
     this.key = false;
     this.audio = null; // whether to send the sound, until it has been said
     this.received = null;
-    this.busy = false;
+    this.inputBusy = false;
+    this.feedbackBusy = false;
     this.closed = false;
   }
 
@@ -92,44 +97,56 @@ export class InputQueue {
       if (ev.t === "m" && last?.t === "m") this.events[this.events.length - 1] = ev;
       else this.events.push(ev);
     }
-    this.flush();
+    this.flushInput();
   }
 
   acknowledge(seq) {
     if (seq > this.ack) this.ack = seq;
-    this.flush();
+    this.flushFeedback();
   }
 
   requestKey() {
     this.key = true;
-    this.flush();
+    this.flushFeedback();
   }
 
   setAudio(on) {
     this.audio = on;
-    this.flush();
+    this.flushFeedback();
   }
 
-  async flush() {
-    if (this.busy || this.closed || !this.viewer) return;
-    if (!this.events.length && this.ack === this.sentAck && !this.key && this.audio === null) return;
-    const body = { viewer: this.viewer, ack: this.ack, key: this.key, events: this.events };
+  async flushInput() {
+    if (this.inputBusy || this.closed || !this.viewer || !this.events.length) return;
+    const body = { viewer: this.viewer, events: this.events };
+    this.events = [];
+    this.inputBusy = true;
+    await this.post(body);
+    this.inputBusy = false;
+    this.flushInput();
+  }
+
+  async flushFeedback() {
+    if (this.feedbackBusy || this.closed || !this.viewer) return;
+    if (this.ack === this.sentAck && !this.key && this.audio === null) return;
+    const body = { viewer: this.viewer, ack: this.ack, key: this.key };
     if (this.received) body.received = this.received;
     if (this.audio !== null) body.audio = this.audio;
     this.received = null;
     this.audio = null;
-    this.events = [];
     this.sentAck = this.ack;
     this.key = false;
-    this.busy = true;
+    this.feedbackBusy = true;
+    await this.post(body);
+    this.feedbackBusy = false;
+    this.flushFeedback();
+  }
+
+  async post(body) {
     try {
       await this.send(body);
     } catch {
       /* the viewer has gone or the network blinked; the stream says which */
-    } finally {
-      this.busy = false;
     }
-    this.flush();
   }
 
   close() {

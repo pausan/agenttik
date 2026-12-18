@@ -369,8 +369,11 @@ Frames travel over SSE and input over POST, like terminals: the desktop window
 cannot hold a WebSocket. Frame payloads are base64. The stream is gzipped when
 the client accepts it, which wins back most of base64's third. The same SSE
 carries over remote profiles and through the quick tunnel's websocket bridge
-unchanged. A viewer keeps one input request in flight, which also carries its
-acknowledgements. Optional `received: {seq, at, kbps}` gives the latest
+unchanged. A viewer sends in two lanes, each with one request in flight:
+input, and feedback (acknowledgements, arrival, keyframe and sound
+requests). Input goes at once even while feedback is on its way, so a key
+does not wait a round trip behind an acknowledgement; its lane keeps events
+in order. Optional `received: {seq, at, kbps}` gives the latest
 frame's arrival time in milliseconds and its recent payload throughput in
 kbit/s. The server applies it before discarding acknowledged frames. Unknown,
 repeated and invalid reports are ignored. Reconnecting starts a new viewer
@@ -504,8 +507,8 @@ opaque under the pointer, and its button exits. The toolbar can be dragged
 anywhere but its buttons (a move cursor), stays wholly on screen, and its place
 is kept in `localStorage` (`screen.bar`).
 
-Tests: `web/src/screen.test.js` covers the input queue (one request in flight,
-coalescing, newest acknowledgement and arrival report, the sound flag once
+Tests: `web/src/screen.test.js` covers the input queue (input beside
+feedback, one request per lane, coalescing, newest acknowledgement and arrival report, the sound flag once
 per viewer), throughput after startup and idle, key translation (text
 against keys, Cmd as Ctrl, AltGr, Option, released typed keys), `pasteIsNew`, pointer, fit
 and wheel arithmetic, every trackpad gesture, codec choice, Opus support and

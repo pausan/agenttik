@@ -156,8 +156,9 @@ func (s *Server) streamScreen(c *fiber.Ctx) error {
 }
 
 // screenInput is a viewer's input, its acknowledgement of the frames it has
-// drawn, its request for a keyframe and whether it wants the sound, in one
-// request so a viewer has one in flight at a time.
+// drawn, its request for a keyframe and whether it wants the sound. A viewer
+// sends input and the rest in two lanes of one request each, so input never
+// waits behind an acknowledgement.
 func (s *Server) screenInput(c *fiber.Ctx) error {
 	m, err := s.screenManager()
 	if err != nil {

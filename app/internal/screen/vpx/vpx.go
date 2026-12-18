@@ -39,15 +39,15 @@ const (
 	// starved VP9 to 31 dB where 250 ms gives 51 dB at any cap.
 	keyMs = 250
 
-	shimABI = 3 // avx_abi in shim/agenttik_vpx.c
+	shimABI = 4 // avx_abi in shim/agenttik_vpx.c
 )
 
 var (
 	loadOnce sync.Once
 	loadErr  error
 
-	avxOpen   func(codec, w, h, scale, threads, kbps, crf, speed, i444 int32) uintptr
-	avxEncode func(e uintptr, bgra unsafe.Pointer, stride, ms, forceKey, maxQ int32, out *unsafe.Pointer, key *int32) int32
+	avxOpen   func(codec, w, h, scale, threads, kbps, crf, speed, flags int32) uintptr
+	avxEncode func(e uintptr, bgra unsafe.Pointer, stride, ms, forceKey, maxQ, speed int32, out *unsafe.Pointer, stats *[3]int32) int32
 	avxClose  func(e uintptr)
 	avxKbps   func(e uintptr, kbps int32) int32
 	avxError  func() string
@@ -137,17 +137,26 @@ type Encoder struct {
 	Width  int // encoded size
 	Height int
 	I444   bool
+	// Q is the quantizer (0-63) of the last frame, PSNR its PSNR in dB when
+	// Options.PSNR asked for it.
+	Q    int
+	PSNR float64
 }
 
 // Options shape an encoder. Zero values take the measured defaults.
 type Options struct {
 	Codec   int // VP8 or VP9
-	Scale   int // 1, or 2 to halve each side
+	Scale   int // 1-4: each side is divided by it
 	Threads int
 	Kbps    int // cap on the constant-quality bitrate
 	// I444 keeps colour at full resolution (VP9 profile 1), so coloured text
 	// stays sharp.
 	I444 bool
+	// CRF is the constant quality level (0-63, lower is sharper); 0 takes
+	// the codec's default.
+	CRF int
+	// PSNR measures every frame's quality, for tests and measurements.
+	PSNR bool
 }
 
 // NewEncoder opens an encoder for w x h BGRA screens.
@@ -158,7 +167,7 @@ func NewEncoder(w, h int, opts Options) (*Encoder, error) {
 	if opts.Codec != VP8 {
 		opts.Codec = VP9
 	}
-	if opts.Scale != 2 {
+	if opts.Scale < 1 || opts.Scale > 4 {
 		opts.Scale = 1
 	}
 	if opts.Threads <= 0 {
@@ -171,11 +180,17 @@ func NewEncoder(w, h int, opts Options) (*Encoder, error) {
 	if opts.Codec == VP8 {
 		crf, speed = crfVP8, speedVP8
 	}
-	i444 := int32(0)
-	if opts.I444 {
-		i444 = 1
+	if opts.CRF > 0 {
+		crf = min(opts.CRF, 63)
 	}
-	h0 := avxOpen(int32(opts.Codec), int32(w), int32(h), int32(opts.Scale), int32(opts.Threads), int32(opts.Kbps), int32(crf), int32(speed), i444)
+	flags := int32(0)
+	if opts.I444 {
+		flags |= 1
+	}
+	if opts.PSNR {
+		flags |= 2
+	}
+	h0 := avxOpen(int32(opts.Codec), int32(w), int32(h), int32(opts.Scale), int32(opts.Threads), int32(opts.Kbps), int32(crf), int32(speed), flags)
 	if h0 == 0 {
 		return nil, fmt.Errorf("open VP%d encoder: %s", opts.Codec, avxError())
 	}
@@ -185,33 +200,35 @@ func NewEncoder(w, h int, opts Options) (*Encoder, error) {
 // Encode compresses one BGRA screen taken ms after the previous one. The
 // returned bytes are a copy; nil means the encoder had nothing to say.
 func (e *Encoder) Encode(bgra []byte, stride, ms int, forceKey bool) (frame []byte, key bool, err error) {
-	return e.encode(bgra, stride, ms, forceKey, 0)
-}
-
-// Refine encodes the screen last given to Encode again, no worse than
-// quantizer maxQ (0-63), sharpening what was blurred while it moved. Only
-// VP9 can: VP8 refuses a new quantizer range mid-stream, and its static
-// threshold skips blocks whose source did not change.
-func (e *Encoder) Refine(bgra []byte, stride, ms, maxQ int) (frame []byte, err error) {
-	if e.Codec != VP9 {
-		return nil, nil
-	}
-	frame, _, err = e.encode(bgra, stride, ms, false, maxQ)
-	return frame, err
-}
-
-func (e *Encoder) encode(bgra []byte, stride, ms int, forceKey bool, maxQ int) (frame []byte, key bool, err error) {
 	if len(bgra) == 0 {
 		return nil, false, errors.New("empty screen")
 	}
+	return e.encode(unsafe.Pointer(&bgra[0]), bgra, stride, ms, forceKey, 0, 0)
+}
+
+// Refine encodes the screen last given to Encode again, no worse than
+// quantizer maxQ (0-63) and at libvpx speed `speed` (0 for the stream's),
+// sharpening what was blurred while it moved. The encoder still holds that
+// screen, so it is not converted again. Only VP9 can: VP8 refuses a new
+// quantizer range mid-stream, and its static threshold skips blocks whose
+// source did not change.
+func (e *Encoder) Refine(ms, maxQ, speed int) (frame []byte, err error) {
+	if e.Codec != VP9 {
+		return nil, nil
+	}
+	frame, _, err = e.encode(nil, nil, 0, ms, false, maxQ, speed)
+	return frame, err
+}
+
+func (e *Encoder) encode(pix unsafe.Pointer, bgra []byte, stride, ms int, forceKey bool, maxQ, speed int) (frame []byte, key bool, err error) {
 	force := int32(0)
 	if forceKey {
 		force = 1
 		ms = max(ms, keyMs)
 	}
 	var out unsafe.Pointer
-	var isKey int32
-	n := avxEncode(e.handle, unsafe.Pointer(&bgra[0]), int32(stride), int32(ms), force, int32(maxQ), &out, &isKey)
+	var stats [3]int32
+	n := avxEncode(e.handle, pix, int32(stride), int32(ms), force, int32(maxQ), int32(speed), &out, &stats)
 	runtime.KeepAlive(bgra)
 	if n < 0 {
 		return nil, false, fmt.Errorf("encode: %s", avxError())
@@ -219,9 +236,10 @@ func (e *Encoder) encode(bgra []byte, stride, ms int, forceKey bool, maxQ int) (
 	if n == 0 {
 		return nil, false, nil
 	}
+	e.Q, e.PSNR = int(stats[1]), float64(stats[2])/100
 	frame = make([]byte, n)
 	copy(frame, unsafe.Slice((*byte)(out), n))
-	return frame, isKey != 0, nil
+	return frame, stats[0] != 0, nil
 }
 
 // SetKbps moves the bitrate cap; constant quality stays, so a screen that

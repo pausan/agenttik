@@ -32,9 +32,11 @@ The shim is the whole API agenttik uses: `avx_abi`, `avx_open`, `avx_encode`,
 `aop_close` for sound, with plain integers and pointers.
 libvpx's own API takes structs whose layout changes between versions and a variadic control
 call that cannot be made portably from Go. The shim also converts BGRA to
-I420 or I444 (BT.601), optionally halving each side by averaging.
-`avx_encode` can hold one frame to a lower quantizer ceiling, then restores
-the stream's own.
+I420 or I444 (BT.601), optionally dividing each side by 2–4 by averaging.
+`avx_encode` can hold one frame to a lower quantizer ceiling and another
+speed, then restores the stream's own; given no screen, it encodes the one
+it holds again without converting it. It reports each frame's quantizer
+and, when the encoder was opened to measure it, its PSNR.
 
 Settings come from measurements of 1080p desktop video (scrolling and typing):
 

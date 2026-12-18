@@ -609,7 +609,7 @@ func (e *vpxEncoder) Encode(pix, _ []byte, ms int, key bool) (Message, int, erro
 }
 
 func (e *vpxEncoder) Refine(pix []byte, ms, kbps int) (Message, int, error) {
-	frame, err := e.enc.Refine(pix, e.w*4, ms, refineQ(kbps))
+	frame, err := e.enc.Refine(ms, refineQ(kbps), 0)
 	return e.message(frame, false, err)
 }
 

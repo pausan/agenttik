@@ -76,6 +76,7 @@ export class InputQueue {
     this.sentAck = 0;
     this.key = false;
     this.audio = null; // whether to send the sound, until it has been said
+    this.quality = null; // the quality preset, until it has been said
     this.received = null;
     this.inputBusy = false;
     this.feedbackBusy = false;
@@ -88,6 +89,7 @@ export class InputQueue {
     this.ack = this.sentAck = 0;
     this.key = false;
     this.audio = null;
+    this.quality = null;
     this.received = null;
   }
 
@@ -115,6 +117,11 @@ export class InputQueue {
     this.flushFeedback();
   }
 
+  setQuality(preset) {
+    this.quality = preset;
+    this.flushFeedback();
+  }
+
   async flushInput() {
     if (this.inputBusy || this.closed || !this.viewer || !this.events.length) return;
     const body = { viewer: this.viewer, events: this.events };
@@ -127,12 +134,14 @@ export class InputQueue {
 
   async flushFeedback() {
     if (this.feedbackBusy || this.closed || !this.viewer) return;
-    if (this.ack === this.sentAck && !this.key && this.audio === null) return;
+    if (this.ack === this.sentAck && !this.key && this.audio === null && this.quality === null) return;
     const body = { viewer: this.viewer, ack: this.ack, key: this.key };
     if (this.received) body.received = this.received;
     if (this.audio !== null) body.audio = this.audio;
+    if (this.quality !== null) body.quality = this.quality;
     this.received = null;
     this.audio = null;
+    this.quality = null;
     this.sentAck = this.ack;
     this.key = false;
     this.feedbackBusy = true;
@@ -359,13 +368,25 @@ export class ArrivalMeter {
   }
 }
 
+/* QUALITIES are the presets a viewer can ask for. Auto follows the link;
+   the others fix resolution and sharpness, and the link still sets the
+   bitrate and frame rate. */
+export const QUALITIES = [
+  { id: "auto", label: "Auto", hint: "Follows the connection" },
+  { id: "low", label: "Low", hint: "Half resolution, fastest" },
+  { id: "mid", label: "Medium", hint: "Full resolution, softer" },
+  { id: "high", label: "High", hint: "Sharpest, needs a fast link" },
+];
+
 /* ScreenStream opens the viewer's stream and draws it on `canvas`, and plays
-   the sound when `audio` is set. It calls `onState({ codec, sw, sh, fps,
+   the sound when `audio` is set, at the `quality` preset (see QUALITIES). It
+   calls `onState({ codec, sw, sh, fps,
    kbps })` as things change, `onCursor(x, y)`, `onShape(url, hx, hy, w, h)`,
    `onClip(text)` and `onAudioError(text)` when there is no sound. */
 export class ScreenStream {
-  constructor(canvas, codec, { audio = false, onState, onCursor, onShape, onClip, onAudioError, onError } = {}) {
+  constructor(canvas, codec, { audio = false, quality = "auto", onState, onCursor, onShape, onClip, onAudioError, onError } = {}) {
     this.canvas = canvas;
+    this.quality = quality;
     this.ctx = canvas.getContext("2d", { alpha: false });
     this.codec = codec;
     this.handlers = { onState, onCursor, onShape, onClip, onAudioError, onError };
@@ -397,6 +418,7 @@ export class ScreenStream {
         // A new viewer: the first one, or one opened by a reconnect.
         this.input.setViewer(msg.id);
         if (this.player) this.input.setAudio(true);
+        if (this.quality !== "auto") this.input.setQuality(this.quality);
         this.arrivals = new ArrivalMeter();
         this.resetDecoder();
         this.codec = msg.codec;
@@ -436,6 +458,13 @@ export class ScreenStream {
     this.player?.close();
     this.player = on ? new AudioPlayer() : null;
     this.input.setAudio(on);
+  }
+
+  /* setQuality switches the stream to another preset. */
+  setQuality(preset) {
+    if (preset === this.quality) return;
+    this.quality = preset;
+    this.input.setQuality(preset);
   }
 
   /* resumeAudio lets sound play that the browser held until a click. */

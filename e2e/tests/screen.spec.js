@@ -148,10 +148,12 @@ for (const [codec, setup] of Object.entries(browsers)) {
     const server = await startServer({ env: { DISPLAY: x.env.DISPLAY, WAYLAND_DISPLAY: "", ...sound } });
     const { page, context, errors } = await remotePage(browser, server, setup);
     const feedback = [];
+    const presets = [];
     page.on("request", (request) => {
       if (request.method() === "POST" && request.url().includes("/api/screen/input")) {
         const body = request.postDataJSON();
         if (body.received) feedback.push(body);
+        if (body.quality) presets.push(body.quality);
       }
     });
     try {
@@ -242,6 +244,14 @@ for (const [codec, setup] of Object.entries(browsers)) {
       await page.keyboard.press("Control+F");
       await expect.poll(x.events).toContain("(keysym 0x66, f)");
       expect(await page.evaluate(() => !!document.fullscreenElement)).toBe(true);
+      // The quality menu opens in full screen; a preset restarts the stream,
+      // which still draws, and is kept for the next time.
+      await page.getByTestId("screen-quality").click();
+      await page.getByRole("menuitemcheckbox", { name: /Low/ }).click();
+      await expect(page.getByTestId("screen-quality")).toHaveAttribute("title", "Quality: Low");
+      await expect.poll(() => presets).toEqual(["low"]);
+      expect(await page.evaluate(() => localStorage.getItem("screen.quality"))).toBe("low");
+      await expect.poll(async () => (await pixel(page, 600, 450)).every((v) => v > 200), { message: "drawn at Low" }).toBe(true);
       // Its bar is dragged out of the way, and stays on screen. Its size
       // does not follow what the summary says.
       const bar = page.getByTestId("screen-bar");

@@ -450,7 +450,8 @@ digits. Its **quality** menu (a gauge and the preset's name) offers Auto,
 Low, Medium and High; the choice is kept in `localStorage`
 (`screen.quality`) and sent after each `hello` unless it is Auto, so a
 reconnect keeps it. The menu opens inside the bar rather than in a portal,
-since in full screen only the tab's element shows. Its height is fixed, and in full screen so is its width (34 rem, less
+since in full screen only the tab's element shows, and does not start a bar
+drag; closing it gives the keyboard back to the screen. Its height is fixed, and in full screen so is its width (34 rem, less
 on a narrow screen), so it does not shrink when the numbers do.
 
 **Sound** (`AudioPlayer`, `AudioClock` in `screen.js`). The toolbar's
@@ -547,6 +548,7 @@ VP9 4:4:4, VP9 4:2:0 (a browser refusing profile 1) and JPEG it turns sharing on
 arrival feedback, a right click and a key reaching xev, clipboard both ways,
 a paste leaving a remote copy alone when the local write was refused,
 full screen in and out with the keyboard locked and Alt+Tab reaching xev,
+the quality menu switching to Low in full screen and the screen still drawn,
 its toolbar dragged against an edge and keeping
 its size when the numbers drop to 0 fps and 0 kbps, and 0 fps on a still screen.
 With `pactl` and `paplay` each server records a null sink of the test's own

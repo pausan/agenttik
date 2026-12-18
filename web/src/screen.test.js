@@ -197,6 +197,23 @@ test("base64 decodes to bytes", () => {
   deepStrictEqual([...decodeBase64("AAEC/w==")], [0, 1, 2, 255]);
 });
 
+test("the quality preset travels once on the feedback lane", async () => {
+  const { sent, send, release } = heldSend();
+  const q = new InputQueue(send);
+  q.setViewer("v1");
+  q.setQuality("low");
+  deepStrictEqual(sent[0], { viewer: "v1", ack: 0, key: false, quality: "low" });
+  q.acknowledge(1);
+  release();
+  await tick();
+  strictEqual(sent[1].quality, undefined);
+  q.setQuality("high");
+  q.setViewer("v2"); // a reconnect: the stream says it again after hello
+  release();
+  await tick();
+  strictEqual(sent.length, 2);
+});
+
 test("the sound flag travels once, and again for a new viewer", async () => {
   const { sent, send, release } = heldSend();
   const q = new InputQueue(send);

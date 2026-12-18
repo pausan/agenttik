@@ -260,17 +260,23 @@ Mbps. It reports the latest frame's arrival time on its monotonic clock and
 payload throughput over the last second. The difference between arrival and
 send times includes a constant clock offset; the smallest difference in the
 last ten seconds is the baseline, so no clock synchronization is needed.
-Delay above that baseline measures queueing. More than 100 ms cuts the cap
-by 15%, or to 90% of measured throughput if lower. Cuts wait at least 300 ms
-plus the queue delay and pause while the queue drains. Below 50 ms for 500 ms,
-the cap grows by 6% every 200 ms. VP8/VP9 reconfigure in place when the cap
-changes by more than 5%.
+Delay above that baseline, less the frame's own time on the link at the
+cap, measures queueing: on a slow link a large frame alone takes tens of
+milliseconds. More than 50 ms cuts the cap by 15%, or to 90% of measured
+throughput if lower. Cuts wait at least 300 ms plus the queue delay and pause
+while the queue drains. Below 25 ms for 500 ms, the cap grows by 6% every 200
+ms, but only while the viewer receives at least half of it: a still screen's
+small frames cross a full link calmly too, and a cap grown on them overran
+a 1 Mbps link by 70% at the next scroll. VP8/VP9 reconfigure in place when
+the cap changes by more than 5%.
 
 **Pacing.** The frame rate follows the cap, budgeting 30 kbit per frame,
 with a floor of 5 fps and a ceiling of 30 fps. A viewer acknowledges each
-frame it has drawn. Its unacknowledged window allows one smoothed round trip
-plus 100 ms of frames and bytes at the cap, with bounds of 4–30 frames and a
-48 KB byte floor. While either window is full, no new frame is grabbed.
+frame it has drawn. Its unacknowledged window allows the shortest round trip
+of the last ten seconds plus 40 ms of frames and bytes at the cap, with
+bounds of 2–30 frames and a 16 KB byte floor. The shortest rather than a
+smoothed round trip: queueing lengthens round trips and must not widen the
+window that lets it grow. While either window is full, no new frame is grabbed.
 This bounds latency by what is in flight through the desktop window, remote
 profile and quick tunnel. Acknowledgements missing for two seconds are
 assumed lost. An older client without arrival reports keeps the starting cap

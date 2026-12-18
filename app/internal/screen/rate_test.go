@@ -9,14 +9,19 @@ import (
 )
 
 // feed reports a frame every 33 ms for d, each arriving with the delay
-// delayAt gives it, the viewer receiving recv kbit/s.
+// delayAt gives it, the viewer receiving recv kbit/s, or all of the cap
+// when recv is below 0.
 func feed(r *rateControl, start time.Time, d time.Duration, recv float64, delayAt func(time.Duration) time.Duration) time.Time {
 	now := start
 	for t := time.Duration(0); t < d; t += 33 * time.Millisecond {
 		now = start.Add(t)
 		// The viewer's clock is offset by an hour: only differences matter.
 		arrived := time.Duration(now.UnixNano()) + time.Hour + delayAt(t)
-		r.received(now, arrived, recv, now)
+		got := recv
+		if got < 0 {
+			got = r.kbps
+		}
+		r.received(now, arrived, 0, got, now)
 	}
 	return now
 }
@@ -24,7 +29,7 @@ func feed(r *rateControl, start time.Time, d time.Duration, recv float64, delayA
 func TestRateGrowsOnACalmLink(t *testing.T) {
 	start := time.Now()
 	r := newRateControl(start)
-	feed(r, start, 10*time.Second, 0, func(time.Duration) time.Duration { return 40 * time.Millisecond })
+	feed(r, start, 10*time.Second, -1, func(time.Duration) time.Duration { return 40 * time.Millisecond })
 	if r.kbps != maxKbps || r.fps() != frameRate {
 		t.Fatalf("after 10 calm seconds: %.0f kbps, %d fps", r.kbps, r.fps())
 	}
@@ -33,7 +38,7 @@ func TestRateGrowsOnACalmLink(t *testing.T) {
 func TestRateCutsToWhatArrivesWhenQueuesGrow(t *testing.T) {
 	start := time.Now()
 	r := newRateControl(start)
-	now := feed(r, start, 2*time.Second, 0, func(time.Duration) time.Duration { return 40 * time.Millisecond })
+	now := feed(r, start, 2*time.Second, -1, func(time.Duration) time.Duration { return 40 * time.Millisecond })
 	before := r.kbps
 	// Each frame waits 10 ms longer than the last: a link full to the brim.
 	feed(r, now, time.Second, 600, func(t time.Duration) time.Duration { return 40*time.Millisecond + t/3 })
@@ -42,6 +47,31 @@ func TestRateCutsToWhatArrivesWhenQueuesGrow(t *testing.T) {
 	}
 	if fps := r.fps(); fps > 18 || fps < minFPS {
 		t.Fatalf("%.0f kbps gives %d fps", r.kbps, fps)
+	}
+}
+
+// A still screen's small frames cross a calm link, but say nothing about
+// what more it could take: the cap stays.
+func TestRateGrowsOnlyWhenUsed(t *testing.T) {
+	start := time.Now()
+	r := newRateControl(start)
+	feed(r, start, 10*time.Second, 50, func(time.Duration) time.Duration { return 40 * time.Millisecond })
+	if r.kbps != startKbps {
+		t.Fatalf("unused cap grew to %.0f kbps", r.kbps)
+	}
+}
+
+// A frame's own time on a slow link is not a queue.
+func TestRateDiscountsAFramesOwnTime(t *testing.T) {
+	start := time.Now()
+	r := newRateControl(start)
+	r.kbps = 1000
+	base := time.Duration(start.UnixNano()) + time.Hour + 40*time.Millisecond
+	r.received(start, base, 0, 1000, start)
+	// 25 KB take 200 ms at 1 Mbit/s.
+	r.received(start, base+200*time.Millisecond, 25000, 1000, start.Add(time.Second))
+	if r.queue != 0 {
+		t.Fatalf("queue %v for a frame's own 200 ms", r.queue)
 	}
 }
 
@@ -54,8 +84,11 @@ func TestRateFramesAndWindow(t *testing.T) {
 		}
 	}
 	r.kbps = 3000
-	r.rtt(300 * time.Millisecond)
-	if frames, bytes := r.window(); frames != 12 || bytes != 150000 {
+	now := time.Now()
+	r.rtt(500*time.Millisecond, now)
+	r.rtt(300*time.Millisecond, now.Add(time.Second)) // the empty link
+	r.rtt(400*time.Millisecond, now.Add(2*time.Second))
+	if frames, bytes := r.window(); frames != 11 || bytes != 127500 {
 		t.Errorf("300 ms round trip at 3 Mbit/s: %d frames, %d bytes", frames, bytes)
 	}
 }
@@ -63,12 +96,12 @@ func TestRateFramesAndWindow(t *testing.T) {
 func TestRateRecoversAfterTheQueueDrains(t *testing.T) {
 	start := time.Now()
 	r := newRateControl(start)
-	r.received(start, time.Duration(start.UnixNano())+time.Hour+40*time.Millisecond, 0, start)
-	r.received(start, time.Duration(start.UnixNano())+time.Hour+300*time.Millisecond, 600, start.Add(time.Second))
+	r.received(start, time.Duration(start.UnixNano())+time.Hour+40*time.Millisecond, 0, 0, start)
+	r.received(start, time.Duration(start.UnixNano())+time.Hour+300*time.Millisecond, 0, 600, start.Add(time.Second))
 	if r.kbps != 540 {
 		t.Fatalf("congested cap %.0f", r.kbps)
 	}
-	feed(r, start.Add(2*time.Second), 12*time.Second, 1000, func(time.Duration) time.Duration { return 40 * time.Millisecond })
+	feed(r, start.Add(2*time.Second), 12*time.Second, -1, func(time.Duration) time.Duration { return 40 * time.Millisecond })
 	if r.kbps != maxKbps {
 		t.Fatalf("recovered cap %.0f", r.kbps)
 	}

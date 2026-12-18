@@ -272,7 +272,7 @@ func (v *Viewer) Ack(seq uint64) {
 			i++
 		}
 		if i > 0 {
-			v.rate.rtt(time.Since(v.inFlight[i-1].at))
+			v.rate.rtt(time.Since(v.inFlight[i-1].at), time.Now())
 		}
 		v.inFlight = v.inFlight[i:]
 	}
@@ -298,7 +298,7 @@ func (v *Viewer) Received(seq uint64, arrivedMs, recvKbps float64) {
 	for _, f := range v.inFlight {
 		if f.seq == seq {
 			v.received = seq
-			v.rate.received(f.at, time.Duration(arrivedMs*float64(time.Millisecond)), recvKbps, time.Now())
+			v.rate.received(f.at, time.Duration(arrivedMs*float64(time.Millisecond)), f.bytes, recvKbps, time.Now())
 			return
 		}
 	}

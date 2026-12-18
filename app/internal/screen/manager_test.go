@@ -198,7 +198,7 @@ func TestViewerArrivalFeedback(t *testing.T) {
 	v.Received(1, 1000, 600) // already recorded
 	v.Received(2, 1233, 600) // 200 ms more delay
 	v.Ack(2)
-	if len(v.rate.delays) != 2 || v.rate.kbps != 540 || v.rate.queue != 200*time.Millisecond || v.rate.srtt == 0 {
+	if len(v.rate.delays) != 2 || v.rate.kbps != 540 || v.rate.queue != 200*time.Millisecond || v.rate.minRTT == 0 {
 		t.Fatalf("feedback: %+v", v.rate)
 	}
 	// An acknowledgement may arrive after the timeout cleared its frames.

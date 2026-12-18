@@ -21,7 +21,8 @@ type rateControl struct {
 	recvKbs float64 // what the viewer says it receives
 	queue   time.Duration
 	delays  []delaySample
-	srtt    time.Duration
+	rtts    []delaySample // round trips, frame sent to acknowledged
+	minRTT  time.Duration // the shortest of them: the link without a queue
 
 	calmSince, lastCut, lastGrow time.Time
 	queueAtCut                   time.Duration
@@ -38,49 +39,63 @@ const (
 	startKbps = 2000
 
 	baseWindow   = 10 * time.Second // how long the empty-link delay is remembered
-	congested    = 100 * time.Millisecond
-	calm         = 50 * time.Millisecond
+	congested    = 50 * time.Millisecond
+	calm         = 25 * time.Millisecond
 	calmFor      = 500 * time.Millisecond
 	growEvery    = 200 * time.Millisecond
 	growBy       = 1.06
 	cutBy        = 0.85
 	cutEvery     = 300 * time.Millisecond
-	kbitPerFrame = 30 // the least a frame gets before the rate drops
+	usedShare    = 0.5 // of the cap a stream must use for it to grow
+	kbitPerFrame = 30  // the least a frame gets before the rate drops
 	minFPS       = 5
+	// What may be unacknowledged beyond the empty link's round trip.
+	windowSlack = 40 * time.Millisecond
+	minWindow   = 2        // frames
+	minBytes    = 16 << 10 // so one larger frame can always go
 )
 
 func newRateControl(now time.Time) *rateControl {
 	return &rateControl{kbps: startKbps, calmSince: now}
 }
 
-// received records that a frame sent at `sent` arrived at
+// received records that a frame of `bytes` sent at `sent` arrived at
 // `arrived` on the viewer's clock, and what the viewer has been receiving.
-func (r *rateControl) received(sent time.Time, arrived time.Duration, recvKbps float64, now time.Time) {
+// The frame's own time on the link is not queueing: on a slow link a large
+// frame alone takes tens of milliseconds.
+func (r *rateControl) received(sent time.Time, arrived time.Duration, bytes int, recvKbps float64, now time.Time) {
 	if recvKbps > 0 {
 		r.recvKbs = recvKbps
 	}
 	delay := arrived - time.Duration(sent.UnixNano())
-	cut := 0
-	for cut < len(r.delays) && now.Sub(r.delays[cut].at) > baseWindow {
-		cut++
-	}
-	copy(r.delays, r.delays[cut:])
-	r.delays = append(r.delays[:len(r.delays)-cut], delaySample{at: now, delay: delay})
-	base := delay
-	for _, s := range r.delays {
-		base = min(base, s.delay)
-	}
-	r.queue = delay - base
+	var base time.Duration
+	r.delays, base = remember(r.delays, delay, now)
+	// Counted at the cap, a frame's own time is too long while the cap is
+	// below the link, which only hides queueing that is not there.
+	own := time.Duration(float64(bytes*8) / r.kbps * float64(time.Millisecond))
+	r.queue = max(0, delay-base-own)
 	r.adjust(now)
 }
 
 // rtt records a round trip, from a frame's sending to its acknowledgement.
-func (r *rateControl) rtt(d time.Duration) {
-	if r.srtt == 0 {
-		r.srtt = d
-	} else {
-		r.srtt = (7*r.srtt + d) / 8
+func (r *rateControl) rtt(d time.Duration, now time.Time) {
+	r.rtts, r.minRTT = remember(r.rtts, d, now)
+}
+
+// remember adds d to the samples of the last baseWindow and answers the
+// smallest of them.
+func remember(samples []delaySample, d time.Duration, now time.Time) ([]delaySample, time.Duration) {
+	cut := 0
+	for cut < len(samples) && now.Sub(samples[cut].at) > baseWindow {
+		cut++
 	}
+	copy(samples, samples[cut:])
+	samples = append(samples[:len(samples)-cut], delaySample{at: now, delay: d})
+	least := d
+	for _, s := range samples {
+		least = min(least, s.delay)
+	}
+	return samples, least
 }
 
 func (r *rateControl) adjust(now time.Time) {
@@ -102,7 +117,9 @@ func (r *rateControl) adjust(now time.Time) {
 		r.calmSince = now
 	case r.queueAtCut > 0:
 		r.queueAtCut = 0 // drained
-	case now.Sub(r.calmSince) >= calmFor && now.Sub(r.lastGrow) >= growEvery:
+	case now.Sub(r.calmSince) >= calmFor && now.Sub(r.lastGrow) >= growEvery && r.recvKbs >= r.kbps*usedShare:
+		// Only a stream that uses its cap learns the link can take more: a
+		// still screen's small frames pass a full link's test too.
 		r.kbps = min(maxKbps, r.kbps*growBy)
 		r.lastGrow = now
 	}
@@ -116,12 +133,14 @@ func (r *rateControl) fps() int {
 
 func (r *rateControl) interval() time.Duration { return time.Second / time.Duration(r.fps()) }
 
-// window is how much may be unacknowledged: about a round trip of frames
-// and of bytes at the cap, plus slack, so a long link is not starved and a
-// slow one does not queue.
+// window is how much may be unacknowledged: the empty link's round trip of
+// frames and of bytes at the cap, plus a little slack, so a long link is not
+// starved and a slow one does not queue. The shortest round trip rather than
+// a smoothed one: a queue lengthens round trips, and must not widen the
+// window that lets it grow.
 func (r *rateControl) window() (frames, bytes int) {
-	span := r.srtt + 100*time.Millisecond
+	span := r.minRTT + windowSlack
 	frames = int(math.Ceil(float64(r.fps()) * span.Seconds()))
 	bytes = int(r.kbps * 1000 / 8 * span.Seconds())
-	return max(4, min(frames, 30)), max(48<<10, bytes)
+	return max(minWindow, min(frames, 30)), max(minBytes, bytes)
 }

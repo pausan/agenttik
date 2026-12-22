@@ -221,7 +221,7 @@ const menu = computed(() => [[
   <div class="flex min-h-0 flex-col gap-2">
     <div class="flex shrink-0 items-center gap-1">
       <USelectMenu
-        :model-value="S.log.branch ? `refs/heads/${S.log.branch}` : undefined"
+        :model-value="S.log.branch ? `refs/heads/${S.log.branch}` : null"
         v-model:search-term="branchSearch"
         :items="branches"
         value-key="value"

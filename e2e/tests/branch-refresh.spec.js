@@ -125,6 +125,12 @@ test("switching with conflicting local changes asks first, and cancel keeps the 
     git("commit", "-qam", "Feature");
     git("switch", "-q", "main");
     await writeFile(file, "mine\n");
+    // The pane opens before its log is in: the picker must follow the
+    // repository's branch even when it started without one.
+    await page.route(/\/api\/projects\/[^/]+\/log\?/, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await route.continue();
+    }, { times: 1 });
     await addProject(page, root);
     await openProject(page, root);
     const pane = inspector(page);

@@ -824,8 +824,140 @@ func TestPlainReplyClosesOnlyOnceItsPromptIsTaken(t *testing.T) {
 	}
 }
 
-// Only the echo of the oldest follow-up written is that follow-up being
-// taken. Another echo neither becomes follow_up nor lets stdin close under
+// echoTurn is a turn whose own prompt is written, with a short echoGrace.
+func echoTurn(t *testing.T, prompt string) *heldTurn {
+	t.Helper()
+	old := echoGrace
+	echoGrace = 100 * time.Millisecond
+	t.Cleanup(func() { echoGrace = old })
+	s := newHeldTurn()
+	if err := s.h.sendPrompt(prompt); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func echoOf(content string) string {
+	line, _ := json.Marshal(map[string]any{"type": "user", "isReplay": true,
+		"message": map[string]any{"role": "user", "content": content}})
+	return string(line)
+}
+
+// takes feeds an echo and checks which prompts it takes.
+func (s *heldTurn) takes(t *testing.T, echo string, want ...agent.EventType) {
+	t.Helper()
+	s.p.handleLine([]byte(echoOf(echo)), s.out)
+	var got []agent.EventType
+	for len(s.out) > 0 {
+		got = append(got, (<-s.out).Type)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("echo took %v, want %v", got, want)
+	}
+}
+
+func (s *heldTurn) endsClosed(t *testing.T) {
+	t.Helper()
+	if done := s.feed(heldResult); done.FollowUp != nil || !s.closed() {
+		t.Fatalf("last reply: %+v closed=%v", done, s.closed())
+	}
+}
+
+// The CLI does not echo every prompt: one a UserPromptSubmit hook blocks gets
+// a result and no echo (seen with 2.1.355). The turn still ends.
+func TestNeverEchoedPromptClosesStdin(t *testing.T) {
+	s := echoTurn(t, "hi")
+	if done := s.feed(heldInit, heldResult); done.FollowUp == nil || s.closed() {
+		t.Fatalf("reply before the echo: %+v closed=%v", done, s.closed())
+	}
+	for deadline := time.Now().Add(5 * time.Second); !s.closed(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("stdin still open after the grace")
+		}
+	}
+}
+
+// Background tasks hold stdin open however long the echo is missing, and a
+// follow-up written meanwhile is still matched: the CLI takes prompts in
+// order, so it is past the one it never echoed.
+func TestFollowUpAfterANeverEchoedPrompt(t *testing.T) {
+	s := echoTurn(t, "build it")
+	done := s.feed(heldInit, heldStart("b1"), heldResult)
+	time.Sleep(2 * echoGrace)
+	if done.FollowUp == nil || s.closed() {
+		t.Fatalf("closed stdin under a running task: %+v", done)
+	}
+	if err := done.FollowUp.Send("status?"); err != nil {
+		t.Fatal(err)
+	}
+	s.feed(heldEnd("b1"), heldInit)
+	s.takes(t, "status?", agent.EventPromptTaken, agent.EventFollowUp)
+	s.endsClosed(t)
+}
+
+// A follow-up written during the grace cancels the close: its own reply's
+// result decides.
+func TestFollowUpDuringTheEchoGraceKeepsStdinOpen(t *testing.T) {
+	s := echoTurn(t, "hi")
+	if err := s.feed(heldInit, heldResult).FollowUp.Send("status?"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * echoGrace)
+	if s.closed() {
+		t.Fatal("closed stdin under a prompt just written")
+	}
+	s.feed(heldInit)
+	s.takes(t, "status?", agent.EventPromptTaken, agent.EventFollowUp)
+	s.endsClosed(t)
+}
+
+// The turn's own prompt is known by the guidance it starts with, whatever the
+// CLI made of the rest.
+func TestAlteredEchoOfTheFirstPromptIsTaken(t *testing.T) {
+	s := echoTurn(t, "one\r\ntwo")
+	s.feed(heldInit)
+	s.takes(t, backgroundTaskGuidance+"\n\none\ntwo", agent.EventPromptTaken)
+	s.endsClosed(t)
+}
+
+// Prompts written while the CLI replies are answered together and echoed as
+// one, joined by a line break (seen with 2.1.355).
+func TestMergedEchoTakesEveryPromptInIt(t *testing.T) {
+	s := echoTurn(t, "build it")
+	send := s.feed(heldInit, heldResult).FollowUp.Send // a notification's reply
+	for _, prompt := range []string{"two", "three", "four"} {
+		if err := send(prompt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.feed(heldInit)
+	s.takes(t, backgroundTaskGuidance+"\n\nbuild it\ntwo", agent.EventPromptTaken, agent.EventFollowUp)
+	s.takes(t, "threefour")
+	s.takes(t, "three\nfour", agent.EventFollowUp, agent.EventFollowUp)
+	s.endsClosed(t)
+}
+
+// A resumed conversation answers old notifications first. The next reply's
+// init cancels the close the missing echo armed, however long that reply
+// takes to show the prompt.
+func TestNotificationRepliesKeepStdinOpenPastTheEchoGrace(t *testing.T) {
+	s := echoTurn(t, "hi")
+	for range 2 {
+		if done := s.feed(heldInit, heldResult); done.FollowUp == nil || s.closed() {
+			t.Fatalf("notification's reply: %+v closed=%v", done, s.closed())
+		}
+	}
+	s.feed(heldInit)
+	time.Sleep(2 * echoGrace)
+	if s.closed() {
+		t.Fatal("closed stdin before the CLI took the turn's prompt")
+	}
+	s.takes(t, backgroundTaskGuidance+"\n\nhi", agent.EventPromptTaken)
+	s.endsClosed(t)
+}
+
+// Only the echo of a follow-up written is that follow-up being taken. Another
+// echo neither becomes follow_up nor lets stdin close under
 // a follow-up still waiting.
 func TestOnlyAWrittenFollowUpsEchoIsTaken(t *testing.T) {
 	stdin := &pipe{}
@@ -863,7 +995,7 @@ func TestOnlyAWrittenFollowUpsEchoIsTaken(t *testing.T) {
 	}
 	// Said in the log, without the prompt's text, for a CLI that changed
 	// how it echoes.
-	if line := logged.String(); !strings.Contains(line, "an echo of 14 bytes is not the oldest prompt waiting (8 bytes, 1 waiting)") {
+	if line := logged.String(); !strings.Contains(line, "an echo of 14 bytes is not a prompt waiting (1 waiting, the oldest 8 bytes)") {
 		t.Fatalf("log = %q", line)
 	}
 	feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`)

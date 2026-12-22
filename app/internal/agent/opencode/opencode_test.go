@@ -281,6 +281,10 @@ echo '{"type":"step_finish","sessionID":"ses_test","part":{"reason":"stop","toke
 	if events[0].ProviderSessionID != "ses_test" || events[len(events)-1].Usage.CacheReadTokens != 4 {
 		t.Fatalf("bad CLI events %+v", events)
 	}
+	// The ring moves as each step finishes, before the turn is done.
+	if step := events[len(events)-2]; step.Type != agent.EventUsage || step.Usage.ContextTokens != 7 {
+		t.Fatalf("step reported no context: %+v", step)
+	}
 }
 
 func TestFragmentedToolCall(t *testing.T) {

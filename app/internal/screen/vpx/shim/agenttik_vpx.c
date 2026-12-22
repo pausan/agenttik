@@ -25,8 +25,9 @@ typedef struct {
   vpx_codec_ctx_t codec;
   vpx_codec_enc_cfg_t cfg;
   vpx_image_t img;
-  int scale; // 1, or 2 to halve each side of the source
+  int scale; // 1-4: each side of the source divided by it
   int i444;  // full-resolution colour (VP9 profile 1) rather than 4:2:0
+  int psnr;  // libvpx measures each frame's PSNR
   int src_w, src_h;
   int64_t pts;
   uint8_t *out;
@@ -39,17 +40,20 @@ EXPORT const char *avx_error(void) { return last_error; }
 
 // avx_abi numbers the calls below. Go checks it before calling anything, so a
 // library built from an older shim is refused rather than called wrongly.
-EXPORT int avx_abi(void) { return 3; }
+EXPORT int avx_abi(void) { return 5; }
 
 // avx_open starts an encoder for a src_w x src_h screen, encoded at that size
-// divided by scale. codec is 8 or 9. crf is the constant quality level and
-// kbps its cap; speed is libvpx's cpu-used. i444 keeps colour at full
-// resolution, which only VP9 (profile 1) can.
+// divided by scale (1-4, averaging each scale x scale block). codec is 8 or
+// 9. crf is the constant quality level and kbps its cap; speed is libvpx's
+// cpu-used. flags: 1 keeps colour at full resolution (VP9 profile 1), 2
+// measures each frame's PSNR for avx_encode to report. Full colour needs
+// VP9.
 EXPORT avx *avx_open(int codec, int src_w, int src_h, int scale, int threads,
-                     int kbps, int crf, int speed, int i444) {
+                     int kbps, int crf, int speed, int flags) {
   vpx_codec_iface_t *iface =
       codec == 9 ? vpx_codec_vp9_cx() : vpx_codec_vp8_cx();
-  if (scale != 2) scale = 1;
+  int i444 = flags & 1, psnr = (flags & 2) != 0;
+  if (scale < 1 || scale > 4) scale = 1;
   if (i444 && codec != 9) {
     last_error = "4:4:4 needs VP9";
     return NULL;
@@ -83,14 +87,19 @@ EXPORT avx *avx_open(int codec, int src_w, int src_h, int scale, int threads,
   cfg.rc_buf_initial_sz = 500;
   cfg.rc_buf_optimal_sz = 600;
   // Keyframes only when asked: at the start and after a viewer resyncs.
+  // VP9's one-pass constant quality ignores the mode and still starts one
+  // every kf_max_dist frames (128 by default), so that is put out of reach.
   cfg.kf_mode = VPX_KF_DISABLED;
+  cfg.kf_min_dist = 0;
+  cfg.kf_max_dist = 1 << 30;
 
   avx *e = calloc(1, sizeof(avx));
   if (!e) {
     last_error = "out of memory";
     return NULL;
   }
-  if (vpx_codec_enc_init(&e->codec, iface, &cfg, 0)) {
+  if (vpx_codec_enc_init(&e->codec, iface, &cfg,
+                         psnr ? VPX_CODEC_USE_PSNR : 0)) {
     last_error = vpx_codec_error_detail(&e->codec)
                      ? vpx_codec_error_detail(&e->codec)
                      : vpx_codec_error(&e->codec);
@@ -117,6 +126,7 @@ EXPORT avx *avx_open(int codec, int src_w, int src_h, int scale, int threads,
   e->cfg = cfg;
   e->scale = scale;
   e->i444 = i444;
+  e->psnr = psnr;
   e->src_w = src_w;
   e->src_h = src_h;
   return e;
@@ -132,6 +142,18 @@ static inline uint8_t chroma_u(int r, int g, int b) {
 }
 static inline uint8_t chroma_v(int r, int g, int b) {
   return (uint8_t)(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+}
+
+// block_avg averages the s x s block of BGRA pixels starting at p.
+static inline void block_avg(const uint8_t *p, int stride, int s, int *bl,
+                             int *gr, int *rd) {
+  int b = 0, g = 0, r = 0;
+  for (int dy = 0; dy < s; dy++) {
+    const uint8_t *q = p + (size_t)dy * stride;
+    for (int dx = 0; dx < s; dx++, q += 4) b += q[0], g += q[1], r += q[2];
+  }
+  int n = s * s;
+  *bl = (b + n / 2) / n, *gr = (g + n / 2) / n, *rd = (r + n / 2) / n;
 }
 
 // to_i444 converts a BGRA screen with colour for every encoded pixel,
@@ -150,11 +172,13 @@ static void to_i444(avx *e, const uint8_t *bgra, int stride) {
       if (s == 1) {
         const uint8_t *p = r0 + 4 * x;
         bl = p[0], gr = p[1], rd = p[2];
-      } else {
+      } else if (s == 2) {
         const uint8_t *a = r0 + 8 * x, *b = r1 + 8 * x;
         bl = (a[0] + a[4] + b[0] + b[4] + 2) >> 2;
         gr = (a[1] + a[5] + b[1] + b[5] + 2) >> 2;
         rd = (a[2] + a[6] + b[2] + b[6] + 2) >> 2;
+      } else {
+        block_avg(r0 + 4 * s * x, stride, s, &bl, &gr, &rd);
       }
       yo[x] = luma(rd, gr, bl);
       uo[x] = chroma_u(rd, gr, bl);
@@ -179,7 +203,7 @@ static void to_i420(avx *e, const uint8_t *bgra, int stride) {
       for (int x = 0; x < w; x++)
         out[x] = luma(row[4 * x + 2], row[4 * x + 1], row[4 * x]);
     }
-  } else {
+  } else if (s == 2) {
     for (int y = 0; y < h; y++) {
       const uint8_t *r0 = bgra + (size_t)(2 * y) * stride;
       const uint8_t *r1 = r0 + stride;
@@ -189,6 +213,16 @@ static void to_i420(avx *e, const uint8_t *bgra, int stride) {
         int bl = (a[0] + a[4] + b[0] + b[4] + 2) >> 2;
         int gr = (a[1] + a[5] + b[1] + b[5] + 2) >> 2;
         int rd = (a[2] + a[6] + b[2] + b[6] + 2) >> 2;
+        out[x] = luma(rd, gr, bl);
+      }
+    }
+  } else {
+    for (int y = 0; y < h; y++) {
+      const uint8_t *row = bgra + (size_t)(s * y) * stride;
+      uint8_t *out = yp + (size_t)y * ys;
+      for (int x = 0; x < w; x++) {
+        int bl, gr, rd;
+        block_avg(row + 4 * s * x, stride, s, &bl, &gr, &rd);
         out[x] = luma(rd, gr, bl);
       }
     }
@@ -217,17 +251,22 @@ static void to_i420(avx *e, const uint8_t *bgra, int stride) {
 }
 
 // avx_encode compresses one screen taken ms after the previous one (0 for
-// the first). max_q above 0 holds this frame alone to that quantizer
-// (0-63): encoding a screen that has stopped changing again this way sharpens
-// what motion left blurred. It answers the frame's length, 0 when the
-// encoder produced nothing, or -1 on failure; the bytes stay at *out until
-// the next call. *key says whether the frame can be decoded on its own.
+// the first). bgra NULL encodes the last screen again without converting it.
+// max_q above 0 holds this frame alone to that quantizer (0-63): encoding a
+// screen that has stopped changing again this way sharpens what motion left
+// blurred. It answers the frame's length, 0 when the encoder produced
+// nothing, or -1 on failure; the bytes stay at *out until the next call.
+// stats[0] says whether the frame decodes on its own, stats[1] is the
+// quantizer it used (0-63) and stats[2] its PSNR in hundredths of a dB, 0
+// unless measured.
 EXPORT int avx_encode(avx *e, const uint8_t *bgra, int stride, int ms,
-                      int force_key, int max_q, uint8_t **out, int *key) {
-  if (e->i444)
-    to_i444(e, bgra, stride);
-  else
-    to_i420(e, bgra, stride);
+                      int force_key, int max_q, uint8_t **out, int *stats) {
+  if (bgra) {
+    if (e->i444)
+      to_i444(e, bgra, stride);
+    else
+      to_i420(e, bgra, stride);
+  }
   if (ms < 1) ms = 1;
   vpx_enc_frame_flags_t flags = force_key ? VPX_EFLAG_FORCE_KF : 0;
   int held = max_q > 0 && max_q < (int)e->cfg.rc_max_quantizer;
@@ -250,10 +289,14 @@ EXPORT int avx_encode(avx *e, const uint8_t *bgra, int stride, int ms,
   }
   e->pts += ms;
   e->out_len = 0;
-  *key = 0;
+  stats[0] = stats[1] = stats[2] = 0;
   vpx_codec_iter_t iter = NULL;
   const vpx_codec_cx_pkt_t *pkt;
   while ((pkt = vpx_codec_get_cx_data(&e->codec, &iter))) {
+    if (pkt->kind == VPX_CODEC_PSNR_PKT) {
+      stats[2] = (int)(pkt->data.psnr.psnr[0] * 100 + 0.5);
+      continue;
+    }
     if (pkt->kind != VPX_CODEC_CX_FRAME_PKT) continue;
     size_t n = pkt->data.frame.sz;
     if (e->out_len + n > e->out_cap) {
@@ -268,7 +311,12 @@ EXPORT int avx_encode(avx *e, const uint8_t *bgra, int stride, int ms,
     }
     memcpy(e->out + e->out_len, pkt->data.frame.buf, n);
     e->out_len += n;
-    if (pkt->data.frame.flags & VPX_FRAME_IS_KEY) *key = 1;
+    if (pkt->data.frame.flags & VPX_FRAME_IS_KEY) stats[0] = 1;
+  }
+  if (e->out_len) {
+    int q = 0;
+    if (vpx_codec_control(&e->codec, VP8E_GET_LAST_QUANTIZER_64, &q) == 0)
+      stats[1] = q;
   }
   *out = e->out;
   return (int)e->out_len;

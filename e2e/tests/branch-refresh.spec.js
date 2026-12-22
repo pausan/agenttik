@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addProject, openProject, newTask, inspector, test, expect } from "../fixtures.js";
@@ -108,3 +108,70 @@ for (const [action, refresh, failed] of [["merge", "tree", false], ["rebase", "l
     }
   });
 }
+
+test("switching with conflicting local changes asks first, and cancel keeps the branch", async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), "branch-switch-conflict-"));
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  const file = join(root, "file.txt");
+  try {
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.com");
+    await writeFile(file, "base\n");
+    git("add", ".");
+    git("commit", "-qm", "Base");
+    git("switch", "-qc", "feature");
+    await writeFile(file, "feature\n");
+    git("commit", "-qam", "Feature");
+    git("switch", "-q", "main");
+    await writeFile(file, "mine\n");
+    await addProject(page, root);
+    await openProject(page, root);
+    const pane = inspector(page);
+    await pane.getByRole("tab", { name: "Commits" }).click();
+    const branch = pane.getByRole("button", { name: "Current branch", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Local changes conflict", exact: true });
+    const choose = async () => {
+      await branch.click();
+      await page.getByRole("option", { name: "feature", exact: true }).click();
+      await expect(dialog.getByRole("listitem")).toHaveText(["file.txt"]);
+    };
+    await choose();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(branch).toContainText("main");
+    expect(git("status", "--porcelain")).toBe(" M file.txt\n");
+    expect(git("stash", "list")).toBe("");
+    expect(await readFile(file, "utf8")).toBe("mine\n");
+
+    // Only the model's answer is simulated.
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let body;
+    await choose();
+    await page.route("**/api/projects/*/branches/switch?*", async (route) => {
+      body = route.request().postDataJSON();
+      await gate;
+      await route.fulfill({ json: { message: "Switched to feature. AI solved conflicts in file.txt." } });
+    });
+    await dialog.getByRole("button", { name: "Switch & solve conflicts", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(pane.getByRole("status")).toContainText("Switching to feature and solving conflicts…");
+    await expect(branch).toBeDisabled();
+    release();
+    await expect(pane.getByRole("status")).toHaveText("Switched to feature. AI solved conflicts in file.txt.");
+    await expect(branch).toBeEnabled();
+    expect(body).toEqual({ branch: "feature", resolve: true });
+
+    await page.unrouteAll({ behavior: "wait" });
+    await writeFile(file, "base\n");
+    await writeFile(join(root, "notes.txt"), "mine\n");
+    await branch.click();
+    await page.getByRole("option", { name: "feature", exact: true }).click();
+    await expect(branch).toContainText("feature");
+    await expect(dialog).toBeHidden();
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+    await rm(root, { recursive: true, force: true });
+  }
+});

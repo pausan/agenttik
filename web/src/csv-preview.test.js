@@ -67,3 +67,16 @@ test("sorting missing cells and overflowing numeric values is deterministic", ()
   const { rows } = parseCSV("Name,Value\nA,1e999\nB\nC,2\nD,");
   assert.deepEqual(sortCSVRows(rows, { column: 1, direction: "ascending" }).map(row => row.index), [1, 3, 0, 2]);
 });
+
+test("a partial file drops only a record cut in half", () => {
+  assert.deepEqual(parseCSV("A,B\n1,2\n3,4", true).rows.map(row => row.cells), [["1", "2"]]);
+  assert.deepEqual(parseCSV('A,B\n1,2\n3,"four\nlines', true).rows.map(row => row.cells), [["1", "2"]]);
+  assert.deepEqual(parseCSV("A,B\n1,2\n3,4\n", true).rows.map(row => row.cells), [["1", "2"], ["3", "4"]]);
+  assert.equal(parseCSV("A,B\n1,2\n3,4", true).partial, true);
+  assert.equal(parseCSV("A,B\n1,2\n3,4").rows.length, 2);
+});
+
+test("text around and after quotes stays in the field", () => {
+  assert.deepEqual(parseCSV('A,B\n"a"b,"x""y"z\n').rows[0].cells, ["ab", 'x"yz']);
+  assert.deepEqual(parseCSV('A,B\nsay "hi",2\n').rows[0].cells, ['say "hi"', "2"]);
+});

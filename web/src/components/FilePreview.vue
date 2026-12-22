@@ -17,25 +17,27 @@
    replacement.
 
    Raster images and fonts have no text to follow: their bytes come from the
-   raw endpoint. FontPreview registers a face only while it is displayed.
+   raw endpoint, as do the rows of a table too large for the file endpoint. FontPreview registers a face only while it is displayed.
    Videos and sounds stream from their own endpoint, in ranges, through
    VideoPreview.
 
    Any other text is shown as it reads in the editor, coloured, but as a page
    rather than a field: nothing to type into, and selecting it is copying. */
-import { computed, ref, watch } from "vue";
+import { computed, defineAsyncComponent, ref, watch } from "vue";
 import { profileID, remoteID } from "../api";
 import { htmlPreviewDocument, htmlPreviewURL } from "../html-preview";
 import { highlight, langOf } from "../highlight";
 import { largeFile } from "../file-editor";
 
 import MarkdownContent from "./MarkdownContent.vue";
-import { fail, htmlPreviewToken, isAudio, isFont, isImage, isVideo, rawURL, S } from "../store";
+import { fail, htmlPreviewToken, isAudio, isFont, isImage, isPDF, isVideo, rawURL, S } from "../store";
 import FontPreview from "./FontPreview.vue";
 import ImageFrame from "./ImageFrame.vue";
 import VideoPreview from "./VideoPreview.vue";
 import CsvPreview from "./CsvPreview.vue";
 import HtmlFrame from "./HtmlFrame.vue";
+
+const PdfPreview = defineAsyncComponent(() => import("./PdfPreview.vue"));
 
 const props = defineProps({ tab: { type: Object, required: true } });
 const emit = defineEmits(["dimensions"]);
@@ -68,6 +70,14 @@ const markdown = computed(() => /\.(md|markdown)$/i.test(props.tab.path));
 const code = computed(() => markdown.value ? "" : highlight(text.value, largeFile(text.value) ? "" : langOf(props.tab.path)));
 
 const svg = computed(() => "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text.value));
+const fileURL = computed(() => {
+  const { tab } = props;
+  const rev = tab.commit && /^deleted file mode /m.test(tab.diff || "") ? tab.commit + "^" : tab.commit;
+  return rawURL(tab, rev);
+});
+// A table cut off at the file endpoint's 2 MiB reads more from the raw one.
+// Such a tab is read-only, so there are no edits for the table to follow.
+const tableURL = computed(() => props.tab.partial ? fileURL.value : "");
 </script>
 
 <template>
@@ -97,7 +107,9 @@ const svg = computed(() => "data:image/svg+xml;charset=utf-8," + encodeURICompon
 
   <VideoPreview v-else-if="isVideo(tab.path) || isAudio(tab.path)" :tab="tab" @dimensions="emit('dimensions', $event)" />
 
-  <CsvPreview v-else-if="/\.(csv|tsv)$/i.test(tab.path)" :key="tab.id" :text="text" />
+  <PdfPreview v-else-if="isPDF(tab.path)" :src="fileURL" :key="fileURL" />
+
+  <CsvPreview v-else-if="/\.(csv|tsv)$/i.test(tab.path)" :key="tab.id" :text="text" :src="tableURL" />
 
   <MarkdownContent v-else-if="markdown" class="markdown w-full px-8 py-5" :text="text" :base-path="tab.path" />
 

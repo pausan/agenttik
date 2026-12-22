@@ -10,7 +10,7 @@ import (
 )
 
 var automaticActions = []struct{ ID, Label, Description string }{
-	{"merge", "Merge and rebase conflicts", "Astra High or Opus High resolves conflicts. Git completes clean operations without a model."},
+	{"merge", "Merge and rebase conflicts", "Astra High or Opus High resolves conflicts, also between local changes and a branch you switch to. Git completes clean operations without a model."},
 	{"commit_message", "Commit messages", "A lightweight model drafts a message from staged changes."},
 	{"transcription", "Transcription correction", "Luna or Haiku corrects dictated text when enabled in General settings."},
 }

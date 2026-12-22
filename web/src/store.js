@@ -48,6 +48,8 @@ const WINDOW_KEY = "agenttik.window";
 const TASK_PAGE_KEY = "agenttik.taskPageSize";
 const SCHEDULE_KEY = "agenttik.schedule";
 const FOLD_KEY = "agenttik.foldOthers";
+const LINE_NUMBERS_KEY = "agenttik.lineNumbers";
+const FILL_COLUMN_KEY = "agenttik.fillColumn";
 const UNREAD_KEY = "agenttik.unreadTasks";
 const COMPLETED_KEY = "agenttik.completedTasks";
 const LAYOUT_LIMITS = { left: [180, 520], right: [200, 620] };
@@ -138,6 +140,10 @@ export const S = reactive({
   // tasks rather than eight projects' at once. From Settings, and unlike the
   // fold state above it is remembered.
   foldOthers: true,
+  // The file editor's gutter, and the width Alt+Q fills a paragraph to.
+  // Both from General, remembered in this browser.
+  lineNumbers: true,
+  fillColumn: 80,
   fileMode: "edit", // default for file links without a line number
   diffContext: "changes",
   diffView: "unified", // "unified" or "split", likewise
@@ -961,6 +967,32 @@ function loadFoldOthers() {
   }
 }
 
+export function setLineNumbers(on) {
+  S.lineNumbers = on;
+  persist(LINE_NUMBERS_KEY, on ? "1" : "0");
+}
+
+export const FILL_COLUMNS = [20, 400];
+
+export function setFillColumn(columns) {
+  const n = Math.round(Number(columns));
+  if (!Number.isFinite(n) || n < FILL_COLUMNS[0] || n > FILL_COLUMNS[1]) return false;
+  S.fillColumn = n;
+  persist(FILL_COLUMN_KEY, String(n));
+  return true;
+}
+
+function loadEditorPreferences() {
+  try {
+    const numbers = storage.getItem(LINE_NUMBERS_KEY);
+    if (numbers !== null) S.lineNumbers = numbers === "1";
+    const columns = storage.getItem(FILL_COLUMN_KEY);
+    if (columns !== null) setFillColumn(columns);
+  } catch {
+    /* keep the defaults */
+  }
+}
+
 /* closeTab also closes the files opened from the tab, which have nothing to
    belong to once it is gone, and moves to the neighbour in the same project
    rather than back to the first tab. `closeTabOnly` is the keyboard variant:
@@ -1602,8 +1634,11 @@ export async function setProjectPrompt(p, prompt) {
    prompt. Linked, not copied, so editing a mode reaches every project that
    uses it — and, as with the project prompt, only conversations yet to start.
    See specs/101-modes.md. */
+/* A remote older than modes answers with its page instead of a list, which
+   api reads as null. Its library is empty, not missing: every view that
+   lists modes, the prompt bar's among them, expects a list. */
 export async function loadModes() {
-  S.modes = await api("GET", "/api/modes");
+  S.modes = (await api("GET", "/api/modes")) || [];
 }
 
 export async function createMode(title, body) {
@@ -2309,7 +2344,10 @@ export async function setTaskArchived(session, archived) {
       ? await api("DELETE", "/api/sessions/" + session.id)
       : await api("PATCH", "/api/sessions/" + session.id, { done: archived });
     const dependents = tab ? S.tabs.filter((t) => t.owner === tab.id) : [];
-    if (archived) delete S.drafts[session.id];
+    if (archived) {
+      delete S.drafts[session.id];
+      taskRepositories.delete(session.id);
+    }
     if (tab && !deleted) tab.detail.session = updated;
     await Promise.all([refreshProjects(), refreshSessions()]);
     reloadProjects();
@@ -2338,6 +2376,7 @@ export async function removeTask(session) {
   try {
     await api("DELETE", "/api/sessions/" + session.id);
     delete S.drafts[session.id];
+    taskRepositories.delete(session.id);
     const tab = S.tabs.find((t) => t.kind === "session" && t.sessionID === session.id);
     if (tab) closeTab(tab.id, false, true);
     await Promise.all([refreshProjects(), refreshSessions()]);
@@ -2398,6 +2437,7 @@ const FONT = /\.(ttf|otf|woff2?)$/i;
 // Not .ts or .mts: those are TypeScript far more often than MPEG streams.
 const VIDEO = /\.(mp4|m4v|mov|webm|ogv|mkv|avi|mpe?g|wmv|flv|3gp|m2ts)$/i;
 const AUDIO = /\.(mp3|wav|ogg|oga|opus|flac|m4a|aac|weba|aiff?|wma)$/i;
+const PDF = /\.pdf$/i;
 
 /* Every text file has a Preview, but only these render as something other
    than their own text — the ones a remembered Preview should open on. */
@@ -2425,10 +2465,14 @@ export function isAudio(path) {
   return AUDIO.test(String(path || ""));
 }
 
-/* Media previews stream directly to the renderer. Hex is loaded separately;
+export function isPDF(path) {
+  return PDF.test(String(path || ""));
+}
+
+/* These previews send bytes directly to the renderer. Hex is loaded separately;
    a line request still has no meaning in either view. */
 export function isMedia(path) {
-  return isImage(path) || isFont(path) || isVideo(path) || isAudio(path);
+  return isImage(path) || isFont(path) || isVideo(path) || isAudio(path) || isPDF(path);
 }
 
 /* A path still absolute here is outside the project: resolveFileRef trims the
@@ -2681,6 +2725,10 @@ async function loadFileTab(tab) {
   if (tab.commit) {
     if (tab.mode === "preview") {
       if (tab.content !== null) return;
+      if (isPDF(tab.path)) {
+        tab.content = "";
+        return;
+      }
       // A file the commit deleted is previewed as its parent left it.
       const rev = /^deleted file mode /m.test(tab.diff || "") ? tab.commit + "^" : tab.commit;
       const f = await api("GET", `/api/projects/${id}/file?${query}&rev=${encodeURIComponent(rev)}`);
@@ -3015,33 +3063,60 @@ export async function refreshInspector() {
   await Promise.all([refreshChanged(), refreshLog(), refreshTree()]);
 }
 
+// A task can lose its context tab when another task opens in the same project.
+const taskRepositories = new Map();
+let projectRepository = "";
+let repositoriesRead = 0;
+
+function workspaceTaskID() {
+  const tab = S.owner;
+  return tab?.kind === "session" && !isArchived(tab.detail.session) ? tab.sessionID : "";
+}
+
+function rememberRepository(repo) {
+  const taskID = workspaceTaskID();
+  if (taskID) taskRepositories.set(taskID, repo);
+  else projectRepository = repo;
+}
+
+function restoreRepository() {
+  const preferred = taskRepositories.get(workspaceTaskID()) ?? projectRepository;
+  const repo = S.repositories.includes(preferred) ? preferred : S.repositories[0] || "";
+  if (repo) rememberRepository(repo);
+  if (repo === S.repository) return false;
+  setRepository(repo);
+  return true;
+}
+
 async function refreshRepositories() {
+  const read = ++repositoriesRead;
   const id = currentProjectID();
   if (!id) return;
   try {
     const repos = await api("GET", `/api/projects/${id}/repositories`);
-    if (currentProjectID() !== id) return;
+    if (read !== repositoriesRead || currentProjectID() !== id) return;
     S.repositories = repos;
-    if (!repos.includes(S.repository)) {
-      S.repository = repos[0] || "";
-      S.logOpen = "";
-      S.logFiles = {};
-    }
+    restoreRepository();
   } catch {
-    if (currentProjectID() === id) {
+    if (read === repositoriesRead && currentProjectID() === id) {
       S.repositories = [];
-      S.repository = "";
+      setRepository("");
     }
   }
 }
 
-export function selectRepository(repo) {
-  if (!S.repositories.includes(repo) || repo === S.repository) return;
+function setRepository(repo) {
   S.repository = repo;
   S.changed = [];
   S.log = EMPTY_LOG();
   S.logOpen = "";
   S.logFiles = {};
+}
+
+export function selectRepository(repo) {
+  if (!S.repositories.includes(repo) || repo === S.repository) return;
+  rememberRepository(repo);
+  setRepository(repo);
   Promise.all([refreshChanged(), refreshLog()]).catch(fail);
 }
 
@@ -3310,10 +3385,8 @@ export function openInSystem(path = "", projectID = currentProjectID()) {
   return api("POST", `/api/projects/${projectID}/open`, { path }).catch(fail);
 }
 
-/* The panel follows the tab in front: which panes it offers depends on the
-   kind of view, and what they list depends on its project. Two tabs in the
-   same project share the listing, so it is only re-read when the project
-   changes. */
+/* The panes follow the view in front. The Tree and repository list are
+   shared across views in a project. */
 watch(
   () => S.owner?.kind || "",
   (kind) =>
@@ -3328,16 +3401,17 @@ export function hasInspector() {
 }
 
 watch(
-  currentProjectID,
-  () => {
+  [currentProjectID, workspaceTaskID],
+  ([id], [previousID]) => {
+    if (id === previousID) {
+      if (restoreRepository()) Promise.all([refreshChanged(), refreshLog()]).catch(fail);
+      return;
+    }
+    projectRepository = "";
     S.repositories = [];
-    S.repository = "";
-    S.changed = [];
-    S.log = EMPTY_LOG();
+    setRepository("");
     S.treeFilter = "";
     S.logFilter = "";
-    S.logOpen = "";
-    S.logFiles = {};
     refreshInspector().catch(fail);
   },
   { immediate: true },
@@ -3472,6 +3546,7 @@ function onEvent(msg) {
   }
   if (msg.event?.type === "session_changed") {
     const tab = S.tabs.find((t) => t.kind === "session" && t.sessionID === msg.session_id);
+    if (!msg.session || isArchived(msg.session)) taskRepositories.delete(msg.session_id);
     if (msg.session) {
       if (tab) {
         tab.detail.session = { ...tab.detail.session, ...msg.session };
@@ -3663,7 +3738,7 @@ function onSessionEvent(tab, msg) {
           // A turn that commits has changed the history as well as the tree.
           refreshLog();
         }
-        refreshSubscriptionLimits(tab.detail.session.provider).catch(() => {});
+        refreshSubscriptionLimits(tab.detail.session.provider, tab.detail.session.account_id).catch(() => {});
       }
       break;
   }
@@ -4691,6 +4766,7 @@ async function initialize() {
   loadWindow();
   loadTaskPageSize();
   loadFoldOthers();
+  loadEditorPreferences();
   taskSounds.load();
   // Open tabs are saved, but an edited file is not — it would put a whole
   // working copy in localStorage — so the browser's own warning is what
@@ -4740,6 +4816,8 @@ export async function resetPreferences() {
   S.diffView = "unified";
   S.diffContext = "changes";
   setFoldOthers(true);
+  S.lineNumbers = true;
+  S.fillColumn = 80;
   setWindow(TASK_WINDOWS[0].value);
   setTaskPageSize(25);
   resetAllKeys();
@@ -4747,7 +4825,7 @@ export async function resetPreferences() {
   taskSounds.setEnabled(false);
   for (const [key, value] of Object.entries(DEFAULT_COLORS)) setColor(key, value);
   for (const key of [LAYOUT_KEY, LAST_USED_KEY, FILE_MODE_KEY, DIFF_VIEW_KEY, DIFF_CONTEXT_KEY,
-    COLORS_KEY, WINDOW_KEY, TASK_PAGE_KEY, SCHEDULE_KEY, FOLD_KEY,
+    COLORS_KEY, WINDOW_KEY, TASK_PAGE_KEY, SCHEDULE_KEY, FOLD_KEY, LINE_NUMBERS_KEY, FILL_COLUMN_KEY,
     "agenttik.smartSearch", TASK_SOUNDS_KEY]) storage.removeItem(key);
   await Promise.all([loadProviders(), loadActionModels()]);
 }

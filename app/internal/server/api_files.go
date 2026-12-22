@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/pausan/agenttik/app/internal/process"
 )
 
 const (
@@ -562,12 +563,22 @@ func (s *Server) workingFile(c *fiber.Ctx, rel string) ([]byte, int64, error) {
 		return nil, 0, badRequest("cannot read %s: %v", rel, err)
 	}
 	defer f.Close()
-	buf := make([]byte, maxFileBytes)
-	n, err := io.ReadFull(f, buf)
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+	buf, err := readHead(f, info.Size(), maxFileBytes)
+	if err != nil {
 		return nil, 0, badRequest("cannot read %s: %v", rel, err)
 	}
-	return buf[:n], info.Size(), nil
+	return buf, info.Size(), nil
+}
+
+// readHead reads up to max bytes. The buffer is sized from the reported size,
+// so a small file costs what it holds rather than the whole cap; a file that
+// reports no size, or grows while it is read, still reads up to the cap.
+func readHead(r io.Reader, size int64, max int) ([]byte, error) {
+	var buf bytes.Buffer
+	// MinRead spare bytes let the read that finds the end fit without growing.
+	buf.Grow(int(min(size, int64(max))) + bytes.MinRead)
+	_, err := buf.ReadFrom(io.LimitReader(r, int64(max)))
+	return buf.Bytes(), err
 }
 
 // revisionFile reads the file as one commit left it, for the preview of a
@@ -577,23 +588,29 @@ func (s *Server) revisionFile(c *fiber.Ctx) (string, []byte, int64, error) {
 	if err != nil {
 		return "", nil, 0, err
 	}
-	rev := c.Query("rev")
+	buf, size, err := gitHead(root, c.Query("rev"), rel, maxFileBytes)
+	return rel, buf, size, err
+}
+
+// gitHead reads the first max bytes of a file as one revision left it, and
+// the file's whole size.
+func gitHead(root, rev, rel string, max int) ([]byte, int64, error) {
 	if !isGitRepo(root) {
-		return "", nil, 0, badRequest("%s is not a git repository", root)
+		return nil, 0, badRequest("%s is not a git repository", root)
 	}
 	if !rawRev.MatchString(rev) {
-		return "", nil, 0, badRequest("invalid revision")
+		return nil, 0, badRequest("invalid revision")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "show", rev+":"+filepath.ToSlash(filepath.Clean(rel)))
 	cmd.Dir = root
-	out := &head{max: maxFileBytes}
+	out := &head{max: max}
 	cmd.Stdout = out
 	if err := cmd.Run(); err != nil {
-		return "", nil, 0, fiber.NewError(fiber.StatusNotFound, fmt.Sprintf("%s is not in %s", rel, rev))
+		return nil, 0, fiber.NewError(fiber.StatusNotFound, fmt.Sprintf("%s is not in %s", rel, rev))
 	}
-	return rel, out.buf.Bytes(), out.size, nil
+	return out.buf.Bytes(), out.size, nil
 }
 
 // head keeps the first max bytes of a command's output and counts the rest.
@@ -752,11 +769,21 @@ func runGitWithTimeout(dir string, timeout time.Duration, args ...string) (strin
 	// a change, refresh for, and see again.
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks"}, args...)...)
 	cmd.Dir = dir
+	process.Configure(cmd)
+	cmd.Cancel = func() error { return process.Kill(cmd.Process) }
+	// Hooks and transport helpers can inherit Git's output pipes. Bound the
+	// drain time so they cannot keep a checkout locked after Git exits.
+	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	// Output is returned even on a non-zero status: git diff signals "there
 	// are differences" that way, and the caller decides what that means.
 	if err := cmd.Run(); err != nil {
+		// ErrWaitDelay means Git exited successfully. Push callers only need
+		// that exit status, so incomplete output does not change the result.
+		if err == exec.ErrWaitDelay && len(args) > 0 && args[0] == "push" {
+			return stdout.String(), nil
+		}
 		return stdout.String(), fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err,
 			strings.TrimSpace(stderr.String()))
 	}
@@ -873,7 +900,7 @@ func splitLines(s string) []string {
 
 // maxRawBytes bounds a preview. Files are read whole into memory to be sent,
 // so this is the largest one the pane will show rather than a limit on what
-// the project may contain.
+// the project may contain. A larger table sends its first maxRawBytes.
 const maxRawBytes = 16 << 20 // 16 MiB
 
 // rawTypes is every image and font the raw endpoint serves, and the content type each
@@ -897,28 +924,56 @@ var rawTypes = map[string]string{
 	".woff2": "font/woff2",
 }
 
+// tableTypes are the text tables the raw endpoint serves. A file too large
+// for the JSON file endpoint reaches the CSV preview this way, as plain bytes.
+var tableTypes = map[string]string{
+	".csv": "text/csv; charset=utf-8",
+	".tsv": "text/tab-separated-values; charset=utf-8",
+}
+
 // rawRev bounds what may reach git as a revision: a hex hash or HEAD, either
 // optionally with a ^ for its parent, which is the baseline side of a commit's
 // image diff.
 var rawRev = regexp.MustCompile(`^(HEAD|[0-9a-f]{4,40})\^?$`)
 
-// projectRawImage serves image and font bytes, for the views that render a file
-// rather than read it: the preview, and the two sides of an image diff. rev
-// names a revision to read it from instead of the working tree.
-func (s *Server) projectRawImage(c *fiber.Ctx) error {
+// projectRawFile serves bytes for file previews and image diffs. rev selects
+// a revision instead of the working tree.
+func (s *Server) projectRawFile(c *fiber.Ctx) error {
 	root, rel, abs, err := s.previewFilePath(c)
 	if err != nil {
 		return err
 	}
-	kind, ok := rawTypes[strings.ToLower(filepath.Ext(rel))]
-	if !ok {
-		return badRequest("%s is not an image or font agenttik renders", rel)
+	ext := strings.ToLower(filepath.Ext(rel))
+	kind := rawTypes[ext]
+	if ext == ".pdf" {
+		// PDF.js fetches the bytes. A direct navigation should download them.
+		kind = "application/pdf"
 	}
-	data, err := rawImage(root, abs, rel, c.Query("rev"))
+	table := tableTypes[ext]
+	if table != "" {
+		kind = table
+	}
+	if kind == "" {
+		return badRequest("%s is not an image, font, PDF or table agenttik renders", rel)
+	}
+	var data []byte
+	if table != "" {
+		// The first rows of a table are worth showing, unlike half a picture.
+		var partial bool
+		data, partial, err = rawHead(root, abs, rel, c.Query("rev"))
+		if partial {
+			c.Set("X-Partial", "true")
+		}
+	} else {
+		data, err = rawFile(root, abs, rel, c.Query("rev"))
+	}
 	if err != nil {
 		return err
 	}
 	c.Set(fiber.HeaderContentType, kind)
+	if ext == ".pdf" {
+		c.Set(fiber.HeaderContentDisposition, "attachment")
+	}
 	// The file is local and an agent can rewrite it at any moment, so a copy
 	// held in the browser would keep showing what is no longer there.
 	c.Set(fiber.HeaderCacheControl, "no-store")
@@ -926,8 +981,8 @@ func (s *Server) projectRawImage(c *fiber.Ctx) error {
 	return c.Send(data)
 }
 
-// rawImage reads the working copy, or the revision asked for.
-func rawImage(root, abs, rel, rev string) ([]byte, error) {
+// rawFile reads the working copy, or the revision asked for.
+func rawFile(root, abs, rel, rev string) ([]byte, error) {
 	if rev == "" {
 		info, err := os.Stat(abs)
 		if err != nil {
@@ -956,6 +1011,33 @@ func rawImage(root, abs, rel, rev string) ([]byte, error) {
 		return nil, fiber.NewError(fiber.StatusNotFound, fmt.Sprintf("%s is not in %s", rel, rev))
 	}
 	return data, nil
+}
+
+// rawHead reads the first maxRawBytes of the working copy, or of the revision
+// asked for, and whether there is more.
+func rawHead(root, abs, rel, rev string) ([]byte, bool, error) {
+	if rev == "" {
+		f, err := os.Open(abs)
+		if err != nil {
+			return nil, false, badRequest("cannot read %s: %v", rel, err)
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return nil, false, badRequest("cannot read %s: %v", rel, err)
+		}
+		// One byte past the cap tells a file that ends there from a longer one.
+		data, err := readHead(f, info.Size(), maxRawBytes+1)
+		if err != nil {
+			return nil, false, badRequest("cannot read %s: %v", rel, err)
+		}
+		if len(data) > maxRawBytes {
+			return data[:maxRawBytes], true, nil
+		}
+		return data, false, nil
+	}
+	data, size, err := gitHead(root, rev, rel, maxRawBytes)
+	return data, size > int64(len(data)), err
 }
 
 // gitBlob reads one path at one revision as bytes. runGit hands back a string,

@@ -57,6 +57,7 @@ screen, **session** for the row, the route or the CLI flag.
 | [049](049-project-creation-modes.md) | Adding a project on a folder, or on a base folder of repositories cloned into it |
 | [051](051-task-outcomes.md) | What an archived task came to, written from its last reply and drawn under its row |
 | [098](098-task-flags.md) | Star, warning and danger marks on tasks, cycled from the dot, leading the archive |
+| [103](103-task-age.md) | Grey titles and age labels on sidebar tasks left alone for two days |
 | [061](061-hidden-projects.md) | Temporarily hiding projects and restoring them to their saved sidebar position |
 | [062](062-pinned-prompts.md) | Saved prompts, manual runs and explicit editing |
 
@@ -90,7 +91,7 @@ screen, **session** for the row, the route or the CLI flag.
 | [087](087-large-files.md) | Large text editing, plain rendering and latency checks |
 | [076](076-tab-scroll.md) | Scroll positions for every open tab, file modes, transcripts and terminals |
 | [075](075-page-find.md) | Find in the current page or text file, match navigation and shortcuts |
-| [013](013-project-logs.md) | Commits, local/remote branches, push confirmation, graph, checkout and diffs |
+| [013](013-project-logs.md) | Commits, local/remote branches, push confirmation, graph, checkout, switching with local changes, and diffs |
 | [014](014-transcript-messages.md) | Human-message navigation, compact sticky prompts, timestamps, copying and editing |
 | [093](093-long-transcripts.md) | Deferred message rendering, retained memory and long-history benchmarks |
 | [016](016-file-tab-reuse.md) | The temporary file tab a click reuses |
@@ -101,6 +102,7 @@ screen, **session** for the row, the route or the CLI flag.
 | [086](086-html-preview.md) | Sandboxed HTML with scripts, local assets, data files and preview tokens |
 | [058](058-font-preview.md) | Font samples, custom text, size controls and glyph squares |
 | [081](081-video-preview.md) | Video and audio player controls, ranged streaming and ffmpeg conversion |
+| [102](102-pdf-preview.md) | PDF viewing, page navigation and zoom |
 | [059](059-file-information.md) | File byte sizes, image dimensions and color depth in the central header |
 | [027](027-ignored-files-in-the-tree.md) | Alphabetical Tree listings up to a 200,000-entry cap, ignored files gray |
 | [046](046-tree-file-actions.md) | Tree file actions, renaming from tabs and Changes, copying paths and adding paths to prompts |

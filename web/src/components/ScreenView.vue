@@ -9,6 +9,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { S, copyText, fail, loadScreenInfo, setScreenEnabled } from "../store";
 import { MACOS } from "../platform";
 import {
+  QUALITIES,
   ScreenStream,
   Trackpad,
   WheelSteps,
@@ -48,6 +49,9 @@ const touchMode = ref(localStorage.getItem("screen.touch") || "trackpad");
 // The machine's sound: on unless turned off; `playable` once both ends can,
 // `error` why the machine sends none.
 const sound = reactive({ on: localStorage.getItem("screen.sound") !== "off", playable: false, error: "" });
+// The quality preset, kept across tabs and reconnects.
+const storedQuality = localStorage.getItem("screen.quality");
+const quality = ref(QUALITIES.some((q) => q.id === storedQuality) ? storedQuality : "auto");
 
 let stream = null;
 let observer = null;
@@ -85,6 +89,7 @@ async function start() {
   if (!canvas.value) return; // the tab went while the codec was chosen
   stream = new ScreenStream(canvas.value, codec, {
     audio: sound.playable && sound.on,
+    quality: quality.value,
     onState(next) {
       const resized = next.sw !== state.sw || next.sh !== state.sh;
       Object.assign(state, next);
@@ -129,6 +134,33 @@ function toggleSound() {
   stream?.setAudio(sound.on);
   keys.value?.focus({ preventScroll: true });
 }
+
+function setQuality(id) {
+  quality.value = id;
+  localStorage.setItem("screen.quality", id);
+  stream?.setQuality(id);
+}
+
+// Closing the menu gives the keyboard back to the screen, not to the button
+// that opened it.
+const qualityMenu = {
+  align: "end",
+  onCloseAutoFocus(e) {
+    e.preventDefault();
+    keys.value?.focus({ preventScroll: true });
+  },
+};
+
+const qualityLabel = computed(() => QUALITIES.find((q) => q.id === quality.value)?.label || "Auto");
+const qualityItems = computed(() =>
+  QUALITIES.map((q) => ({
+    label: q.label,
+    description: q.hint,
+    type: "checkbox",
+    checked: q.id === quality.value,
+    onSelect: () => setQuality(q.id),
+  })),
+);
 
 const soundTitle = computed(() => {
   if (!sound.playable) return "This browser cannot play the sound";
@@ -357,9 +389,10 @@ function onFullscreenChange() {
 }
 
 /* In full screen the bar floats and can be dragged by anything but its
-   buttons. It is kept wholly inside the screen, here and when that shrinks. */
+   buttons and the menu it opens. It is kept wholly inside the screen, here
+   and when that shrinks. */
 function onBarPointerDown(e) {
-  if (!floating.value || e.button !== 0 || e.target.closest("button")) return;
+  if (!floating.value || e.button !== 0 || e.target.closest("button, [role=menu]")) return;
   e.preventDefault();
   const r = bar.value.getBoundingClientRect();
   barDrag = { id: e.pointerId, dx: e.clientX - r.left, dy: e.clientY - r.top };
@@ -482,6 +515,20 @@ onBeforeUnmount(() => {
             @click="setTouchMode(touchMode === 'trackpad' ? 'direct' : 'trackpad')"
           />
         </template>
+        <!-- Rendered in the bar, not in a portal: in full screen only the
+             tab's own element shows. -->
+        <UDropdownMenu :items="qualityItems" :content="qualityMenu" :portal="false">
+          <UButton
+            icon="i-lucide-gauge"
+            :label="qualityLabel"
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            :title="`Quality: ${qualityLabel}`"
+            :aria-label="`Quality: ${qualityLabel}`"
+            data-testid="screen-quality"
+          />
+        </UDropdownMenu>
         <UButton
           v-if="S.screen?.audio"
           :icon="sound.playable && sound.on && !sound.error ? 'i-lucide-volume-2' : 'i-lucide-volume-x'"

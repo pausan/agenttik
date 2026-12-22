@@ -115,7 +115,7 @@ func (s *Server) projectHTMLAsset(c *fiber.Ctx) error {
 	if kind == "" {
 		return badRequest("unsupported HTML preview asset")
 	}
-	data, err := rawImage(root, abs, path, "")
+	data, err := rawFile(root, abs, path, "")
 	if err != nil {
 		return err
 	}

@@ -159,7 +159,7 @@ Events consumed from stdout JSONL:
 | `{"type":"control_request","request":{"subtype":"can_use_tool",...}}` | `approval` |
 | `{"type":"control_cancel_request",...}` | `approval_resolved` |
 | `{"type":"system","subtype":"background_tasks_changed","tasks":[...]}` | `background` states for tasks that started or ended |
-| `{"type":"result",...}` | `done` with running turn totals; stdin is closed unless background tasks run or a prompt waits |
+| `{"type":"result",...}` | `done` with running turn totals; stdin is closed unless background tasks run or a prompt waits, 2 s later when a task ended during the reply |
 
 A result is one reply, not always the end of the turn. When the agent ends a
 reply with background tasks running (`run_in_background` commands, background
@@ -193,6 +193,20 @@ closed takes nothing, whatever is running, and must not say otherwise. The turn
 ends when the CLI exits; Stop kills the CLI and its tasks. Closing stdin earlier makes the
 CLI kill the tasks and never wake the agent. A prompt written after the close
 is refused and starts the next turn.
+
+A task that ends while the agent replies can have its notification held back
+by the CLI until that reply is out (seen with 2.1.333): the reply ends with
+nothing running, then the CLI prints a fresh `init` about 20 ms later and
+answers the notification, which may start more tasks. So a result whose reply
+saw a task end — counted from the reply's `init`; a task ending between
+replies is what wakes the agent, not held back — keeps stdin open and offers
+a `FollowUp`, and stdin closes 2 seconds later unless another `init` has come
+by then or a follow-up waits. When the `init` comes, that reply's result
+decides again. A CLI that starts more work after stdin did close cannot be
+reached any more: a closed stdin stays closed, no later result offers a
+`FollowUp`, and the turn does not take prompts. Force send stops such a turn
+after a short grace ([012](012-task-queue.md)).
+
 Each result's `usage` covers its own reply and is summed; `total_cost_usd` is
 already the process total, so the last one is kept. The runner stores each
 reply as its own message.

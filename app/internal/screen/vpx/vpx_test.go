@@ -97,6 +97,48 @@ func TestEncodeHalvesLargeScreens(t *testing.T) {
 	}
 }
 
+// A long stream has no keyframes but the first: VP9's one-pass constant
+// quality used to start one every 128 frames, each 10-30 times a delta.
+func TestNoKeyframesUnasked(t *testing.T) {
+	needLibrary(t)
+	for _, codec := range []int{VP8, VP9} {
+		enc, err := NewEncoder(320, 200, Options{Codec: codec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 300; i++ {
+			if _, key, err := enc.Encode(screenBGRA(320, 200, i*2), 320*4, 33, i == 0); err != nil || key != (i == 0) {
+				t.Fatalf("VP%d frame %d: key %v, %v", codec, i, key, err)
+			}
+		}
+		enc.Close()
+	}
+}
+
+// Any scale from 1 to 4 divides each side; a still screen's PSNR is
+// reported when asked, and the quantizer always.
+func TestEncodeScalesAndReports(t *testing.T) {
+	needLibrary(t)
+	for _, scale := range []int{1, 2, 3, 4} {
+		for _, i444 := range []bool{false, true} {
+			enc, err := NewEncoder(1200, 720, Options{Scale: scale, I444: i444, PSNR: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if enc.Width != 1200/scale || enc.Height != 720/scale {
+				t.Fatalf("scale %d: encoded size %dx%d", scale, enc.Width, enc.Height)
+			}
+			if _, key, err := enc.Encode(screenBGRA(1200, 720, 0), 1200*4, 0, true); err != nil || !key {
+				t.Fatalf("scale %d: key %v, %v", scale, key, err)
+			}
+			if enc.PSNR < 25 || enc.Q <= 0 || enc.Q > 63 {
+				t.Fatalf("scale %d, 444 %v: PSNR %.1f dB, quantizer %d", scale, i444, enc.PSNR, enc.Q)
+			}
+			enc.Close()
+		}
+	}
+}
+
 func TestChangeBitrateWhileEncoding(t *testing.T) {
 	needLibrary(t)
 	for _, codec := range []int{VP8, VP9} {
@@ -134,7 +176,7 @@ func TestRefineAddsDetailThenSettles(t *testing.T) {
 			}
 		}
 		plain, _, _ := enc.Encode(screen, 640*4, 33, false)
-		refined, err := enc.Refine(screen, 640*4, 300, 4)
+		refined, err := enc.Refine(300, 4)
 		if err != nil || len(refined) <= 2*len(plain) {
 			t.Fatalf("444 %v: refined %d bytes against %d unrefined, %v", i444, len(refined), len(plain), err)
 		}

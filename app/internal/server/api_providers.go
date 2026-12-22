@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"os/exec"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 
@@ -174,10 +175,25 @@ func (s *Server) rememberedLimits(name string, accountID int64) ([]agent.RateLim
 		// simply shows no bars, as it does before the first turn.
 		return []agent.RateLimit{}, nil
 	}
-	for i := range limits {
-		limits[i].ReportedAt = at
+	// A window that has reset since the reading started again from nothing, so
+	// its old figure says nothing about now.
+	now := time.Now().Unix()
+	current := func(window *agent.RateLimitWindow) *agent.RateLimitWindow {
+		if window != nil && window.ResetsAt > 0 && window.ResetsAt <= now {
+			return nil
+		}
+		return window
 	}
-	return limits, nil
+	kept := []agent.RateLimit{}
+	for _, limit := range limits {
+		limit.Primary, limit.Secondary = current(limit.Primary), current(limit.Secondary)
+		if limit.Primary == nil && limit.Secondary == nil {
+			continue
+		}
+		limit.ReportedAt = at
+		kept = append(kept, limit)
+	}
+	return kept, nil
 }
 
 func (s *Server) listStars(c *fiber.Ctx) error {

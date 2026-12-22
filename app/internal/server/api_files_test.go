@@ -53,6 +53,51 @@ func TestRawFontTypes(t *testing.T) {
 	}
 }
 
+func TestRawPDF(t *testing.T) {
+	s, st := newTestServer(t)
+	dir := t.TempDir()
+	p, err := st.CreateProject("pdfs", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "report.PDF"
+	const original = "%PDF-1.4\n% original"
+	const working = "%PDF-1.4\n% working copy"
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init"}, {"add", name}, {"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture"}} {
+		if _, err := runGit(dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(working), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "/api/projects/" + itoa(p.ID) + "/raw?path=" + name
+	for _, tc := range []struct{ query, want string }{{"", working}, {"&rev=HEAD", original}} {
+		resp := do(t, s, "GET", endpoint+tc.query, nil)
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || string(got) != tc.want {
+			t.Fatalf("PDF %q: status %d, body %q, error %v", tc.query, resp.StatusCode, got, err)
+		}
+		if resp.Header.Get("Content-Type") != "application/pdf" || resp.Header.Get("Content-Disposition") != "attachment" ||
+			resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected headers: %v", resp.Header)
+		}
+	}
+	if err := os.Truncate(path, maxRawBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	resp := do(t, s, "GET", endpoint, nil)
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Fatalf("raw endpoint accepted a PDF over the limit: %d", resp.StatusCode)
+	}
+}
+
 // A Tree re-read after a file is saved names the listing it holds, and is not
 // sent the same listing again. A new file, or one moving into the ignored
 // list, is a new listing.
@@ -368,5 +413,76 @@ func TestHeadKeepsTheStartAndCountsTheRest(t *testing.T) {
 	w.Write([]byte("defg"))
 	if w.buf.String() != "abcd" || w.size != 7 {
 		t.Fatalf("head = %q, size %d", w.buf.String(), w.size)
+	}
+}
+
+func TestReadHeadSizesTheBufferAndKeepsTheCap(t *testing.T) {
+	got, err := readHead(bytes.NewReader([]byte("abc")), 3, 1<<20)
+	// The allocator rounds up to a size class; the old buffer was the whole cap.
+	if err != nil || string(got) != "abc" || cap(got) > 1024 {
+		t.Fatalf("small file: %q, cap %d, error %v", got, cap(got), err)
+	}
+	// A size of 0 is what /proc reports, and a file can grow after its stat.
+	for _, size := range []int64{0, 2, 100} {
+		got, err := readHead(bytes.NewReader([]byte("abcdefg")), size, 5)
+		if err != nil || string(got) != "abcde" {
+			t.Fatalf("size %d: %q, error %v", size, got, err)
+		}
+	}
+}
+
+func TestRawTable(t *testing.T) {
+	s, st := newTestServer(t)
+	dir := t.TempDir()
+	p, err := st.CreateProject("tables", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "data.csv"
+	const original = "a,b\n1,2\n"
+	const working = "a,b\n3,4\n"
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init"}, {"add", name}, {"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture"}} {
+		if _, err := runGit(dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(working), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "/api/projects/" + itoa(p.ID) + "/raw?path=" + name
+	for _, tc := range []struct{ query, want string }{{"", working}, {"&rev=HEAD", original}} {
+		resp := do(t, s, "GET", endpoint+tc.query, nil)
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || string(got) != tc.want {
+			t.Fatalf("table %q: status %d, body %q, error %v", tc.query, resp.StatusCode, got, err)
+		}
+		if resp.Header.Get("Content-Type") != "text/csv; charset=utf-8" || resp.Header.Get("X-Partial") != "" ||
+			resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected headers: %v", resp.Header)
+		}
+	}
+	// A table over the cap sends its start rather than nothing.
+	big := bytes.Repeat([]byte("x,y\n"), maxRawBytes/4+1)
+	if err := os.WriteFile(path, big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp := do(t, s, "GET", endpoint, nil)
+	got, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != 200 || resp.Header.Get("X-Partial") != "true" || !bytes.Equal(got, big[:maxRawBytes]) {
+		t.Fatalf("large table: status %d, partial %q, %d bytes, error %v", resp.StatusCode, resp.Header.Get("X-Partial"), len(got), err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "data.tsv"), []byte("a\tb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp = do(t, s, "GET", "/api/projects/"+itoa(p.ID)+"/raw?path=data.tsv", nil)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/tab-separated-values; charset=utf-8" {
+		t.Fatalf("tsv: status %d, type %q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
 }

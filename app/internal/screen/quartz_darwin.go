@@ -49,6 +49,8 @@ type quartz struct {
 	keymapAt time.Time
 	trusted  bool
 	askedAt  time.Time
+	tap      uint32 // where input is posted; see tapLocked
+	tapAt    time.Time
 
 	clip clipWatch
 }
@@ -82,6 +84,10 @@ var (
 		setField            func(uintptr, uint32, int64)
 		setUnicode          func(uintptr, uintptr, *uint16)
 		post                func(uint32, uintptr)
+		sessionDict         func() uintptr
+		dictValue           func(uintptr, uintptr) uintptr
+		boolValue           func(uintptr) bool
+		onConsoleKey        uintptr
 		colorSpace          func() uintptr
 		colorSpaceRelease   func(uintptr)
 		bitmapCreate        func(uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uint32) uintptr
@@ -167,6 +173,7 @@ const (
 	streamFrameComplete = 0
 	lockReadOnly        = 1
 	hidEventTap         = 0
+	sessionEventTap     = 1
 	flagsChanged        = 12
 	clickStateField     = 1
 	scrollUnitLine      = 1
@@ -236,6 +243,7 @@ func loadQuartz() (err error) {
 	fn(g, &cg.setField, "CGEventSetIntegerValueField")
 	fn(g, &cg.setUnicode, "CGEventKeyboardSetUnicodeString")
 	fn(g, &cg.post, "CGEventPost")
+	fn(g, &cg.sessionDict, "CGSessionCopyCurrentDictionary")
 	fn(g, &cg.colorSpace, "CGColorSpaceCreateDeviceRGB")
 	fn(g, &cg.colorSpaceRelease, "CGColorSpaceRelease")
 	fn(g, &cg.bitmapCreate, "CGBitmapContextCreate")
@@ -247,6 +255,13 @@ func loadQuartz() (err error) {
 	fn(cf, &cg.cfRetain, "CFRetain")
 	fn(cf, &cg.cfRelease, "CFRelease")
 	fn(cf, &cg.cfDataPtr, "CFDataGetBytePtr")
+	fn(cf, &cg.dictValue, "CFDictionaryGetValue")
+	fn(cf, &cg.boolValue, "CFBooleanGetValue")
+	// kCGSessionOnConsoleKey is a CFSTR macro, not an exported symbol.
+	var cfString func(uintptr, *byte, uint32) uintptr
+	fn(cf, &cfString, "CFStringCreateWithCString")
+	key := []byte("kCGSSessionOnConsoleKey\x00")
+	cg.onConsoleKey = cfString(0, &key[0], 0x08000100) // UTF-8; kept for good
 	fn(ios, &cg.surfaceLock, "IOSurfaceLock")
 	fn(ios, &cg.surfaceUnlock, "IOSurfaceUnlock")
 	fn(ios, &cg.surfaceBase, "IOSurfaceGetBaseAddress")
@@ -633,8 +648,34 @@ func (q *quartz) postLocked(ev uintptr, flags uint64) error {
 		return errNoControl
 	}
 	cg.setFlags(ev, flags)
-	cg.post(hidEventTap, ev)
+	cg.post(q.tapLocked(), ev)
 	return nil
+}
+
+// tapLocked is where input is posted, read again when two seconds old. The
+// session at the screen takes it as if from the keyboard and mouse. Those go
+// to whoever is at the screen, so a session in the background, such as a
+// second user's Screen Sharing login, posts to its own session instead.
+func (q *quartz) tapLocked() uint32 {
+	if time.Since(q.tapAt) > 2*time.Second {
+		q.tap, q.tapAt = hidEventTap, time.Now()
+		if !onConsole() {
+			q.tap = sessionEventTap
+		}
+	}
+	return q.tap
+}
+
+// onConsole says this process's login session is the one at the screen. A
+// process with no window server session, as over SSH, counts as at it.
+func onConsole() bool {
+	d := cg.sessionDict()
+	if d == 0 {
+		return true
+	}
+	defer cg.cfRelease(d)
+	v := cg.dictValue(d, cg.onConsoleKey)
+	return v == 0 || cg.boolValue(v)
 }
 
 func (q *quartz) flagsLocked() uint64 {

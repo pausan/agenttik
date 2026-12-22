@@ -392,6 +392,99 @@ func TestForceQueuedJoinsAnOpenTurn(t *testing.T) {
 	waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
 }
 
+// endReplyWithoutFollowUp ends the open turn's reply with no way to take
+// prompts, as Claude Code does once its stdin is closed, and returns once the
+// runner has handled it: each send waits for the one before it to be taken.
+func endReplyWithoutFollowUp(p *openProvider) {
+	p.events <- agent.Event{Type: agent.EventDone}
+	p.events <- agent.Event{Type: agent.EventUsage}
+	p.events <- agent.Event{Type: agent.EventUsage}
+}
+
+// stopped closes the open turn's events once Force send has stopped it, as
+// the process exiting would, and says when that was.
+func stopped(p *openProvider) <-chan time.Time {
+	at := make(chan time.Time, 1)
+	go func() {
+		for p.ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		at <- time.Now()
+		close(p.events)
+	}()
+	return at
+}
+
+// A turn whose last reply is out is ending by itself and Force send lets it.
+// One that keeps going — the CLI found more work after its input closed — is
+// stopped once forceGrace runs out, and the prompt starts.
+func TestForceQueuedStopsATurnThatKeepsGoing(t *testing.T) {
+	defer func(old time.Duration) { forceGrace = old }(forceGrace)
+	forceGrace = 150 * time.Millisecond
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	if _, err := r.Send(sess.ID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	endReplyWithoutFollowUp(p)
+	queued, err := r.Enqueue(sess.ID, "deploy when ready")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := stopped(p)
+	start := time.Now()
+	if joined, err := r.ForceQueued(sess.ID, queued[0].ID, Refuse); err != nil || joined != nil {
+		t.Fatalf("joined %+v, err %v", joined, err)
+	}
+	if waited := (<-at).Sub(start); waited < forceGrace {
+		t.Fatalf("stopped after %v, before the %v grace", waited, forceGrace)
+	}
+	if p.runs.Load() != 2 {
+		t.Fatalf("runs = %d, want the prompt's own turn", p.runs.Load())
+	}
+	if left, _ := st.ListQueuedMessages(sess.ID); len(left) != 0 {
+		t.Fatalf("still queued: %+v", left)
+	}
+	waitFor(t, func() bool { return !r.Running(sess.ID) }, "the prompt's turn to end")
+}
+
+// Force send asked again for a prompt already waiting on its turn stops that
+// turn at once, rather than saying a forced prompt is pending.
+func TestForceQueuedAgainStopsTheTurn(t *testing.T) {
+	defer func(old time.Duration) { forceGrace = old }(forceGrace)
+	forceGrace = time.Hour
+	p := newOpenProvider()
+	r, _, sess := setup(t, p)
+	if _, err := r.Send(sess.ID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	endReplyWithoutFollowUp(p)
+	queued, err := r.Enqueue(sess.ID, "deploy when ready")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan error, 1)
+	go func() {
+		_, err := r.ForceQueued(sess.ID, queued[0].ID, Refuse)
+		first <- err
+	}()
+	waitFor(t, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		_, pending := r.forced[sess.ID]
+		return pending
+	}, "the first Force send to wait on the turn")
+	at := stopped(p)
+	if joined, err := r.ForceQueued(sess.ID, queued[0].ID, Refuse); err != nil || joined != nil {
+		t.Fatalf("again: joined %+v, err %v", joined, err)
+	}
+	<-at
+	if err := <-first; err != nil {
+		t.Fatalf("first Force send: %v", err)
+	}
+	waitFor(t, func() bool { return p.runs.Load() == 2 && !r.Running(sess.ID) }, "the prompt's turn")
+}
+
 // The project's task rows hear when a turn's background work changes, and
 // only then.
 func TestProjectHearsBackgroundWork(t *testing.T) {

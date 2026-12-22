@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pausan/agenttik/app/internal/agent"
 )
@@ -369,6 +370,7 @@ func TestParseWaitsForBackgroundTasks(t *testing.T) {
 	}
 	// The emulator is up; the last reply leaves nothing running.
 	feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`,
+		`{"type":"system","subtype":"init","session_id":"s"}`,
 		`{"type":"result","subtype":"success","total_cost_usd":0.3,"usage":{"input_tokens":30,"output_tokens":3}}`)
 	u := done()
 	if !stdin.closed {
@@ -434,10 +436,11 @@ func TestParseTakesFollowUpsWhileTasksRun(t *testing.T) {
 	// The task ends and the agent answers its notification before taking
 	// the prompt: stdin stays open for it.
 	done = last(feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`,
-		`{"type":"result","subtype":"success","usage":{}}`))
+		`{"type":"system","subtype":"init","session_id":"s"}`, `{"type":"result","subtype":"success","usage":{}}`))
 	if done.FollowUp == nil || stdin.closed {
 		t.Fatalf("reply with a prompt waiting: %+v closed=%v", done, stdin.closed)
 	}
+	feed(`{"type":"system","subtype":"init","session_id":"s"}`)
 	if got := feed(`{"type":"user","message":{"role":"user","content":"status?"},"isReplay":true}`); len(got) != 1 || got[0].Type != agent.EventFollowUp {
 		t.Fatalf("follow-up echo = %+v", got)
 	}
@@ -474,11 +477,107 @@ func TestParseUsesLatestBackgroundTaskStates(t *testing.T) {
 			if stdin.closed {
 				t.Fatal("closed stdin before the agent handled the completion")
 			}
+			feed(`{"type":"system","subtype":"init","session_id":"s"}`)
 			feed(result)
 			if !stdin.closed {
 				t.Fatal("kept stdin open after all tasks ended")
 			}
 		})
+	}
+}
+
+// heldTurn is a parser with a host, fed lines one by one, for the tests of a
+// task notification the CLI holds back until a reply is out.
+type heldTurn struct {
+	h   *host
+	p   streamParser
+	out chan agent.Event
+}
+
+func newHeldTurn() *heldTurn {
+	h := &host{w: &pipe{}}
+	return &heldTurn{h: h, p: streamParser{host: h, subagents: map[string]struct{}{}},
+		out: make(chan agent.Event, 32)}
+}
+
+// feed hands it lines and answers with the last event they produced.
+func (s *heldTurn) feed(lines ...string) agent.Event {
+	var ev agent.Event
+	for _, line := range lines {
+		s.p.handleLine([]byte(line), s.out)
+	}
+	for len(s.out) > 0 {
+		ev = <-s.out
+	}
+	return ev
+}
+
+func (s *heldTurn) closed() bool {
+	s.h.mu.Lock()
+	defer s.h.mu.Unlock()
+	return s.h.closed
+}
+
+const (
+	heldInit   = `{"type":"system","subtype":"init","session_id":"s"}`
+	heldResult = `{"type":"result","subtype":"success","usage":{}}`
+)
+
+func heldStart(id string) string {
+	return `{"type":"system","subtype":"task_started","task_id":"` + id + `","task_type":"local_bash","is_backgrounded":true}`
+}
+
+func heldEnd(id string) string {
+	return `{"type":"system","subtype":"task_notification","task_id":"` + id + `","status":"completed"}`
+}
+
+// A task that ends while the agent replies has its notification held back by
+// the CLI until the reply is out, and the CLI then answers it as a new reply,
+// which can start more tasks (seen with 2.1.333). Stdin stays open for it, so
+// that reply's tasks still take the user's prompts.
+func TestParseKeepsStdinOpenForAHeldBackNotification(t *testing.T) {
+	defer func(old time.Duration) { heldGrace = old }(heldGrace)
+	heldGrace = 20 * time.Millisecond
+	s := newHeldTurn()
+	done := s.feed(heldInit, heldStart("b1"), `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]}}`,
+		heldEnd("b1"), heldResult)
+	if done.FollowUp == nil || s.closed() {
+		t.Fatalf("reply a task ended during: %+v closed=%v", done, s.closed())
+	}
+	s.feed(heldInit) // the CLI starts on the notification at once
+	time.Sleep(5 * heldGrace)
+	if s.closed() {
+		t.Fatal("closed stdin while the CLI answered the held notification")
+	}
+	if done := s.feed(heldStart("b2"), heldResult); done.FollowUp == nil || s.closed() {
+		t.Fatalf("reply leaving a task running: %+v closed=%v", done, s.closed())
+	}
+	// A task ending between replies is what wakes the agent: not held back,
+	// so the reply that answers it closes stdin at once.
+	if done := s.feed(heldEnd("b2"), heldInit, heldResult); done.FollowUp != nil || !s.closed() {
+		t.Fatalf("last reply: %+v closed=%v", done, s.closed())
+	}
+}
+
+// When no reply follows, stdin closes once heldGrace runs out. A CLI that
+// starts more work after that has no input any more, and its replies offer no
+// follow-up, since a prompt written to it would be refused.
+func TestParseClosesStdinWhenNoHeldNotificationCame(t *testing.T) {
+	defer func(old time.Duration) { heldGrace = old }(heldGrace)
+	heldGrace = 20 * time.Millisecond
+	s := newHeldTurn()
+	if done := s.feed(heldInit, heldStart("b1"), heldEnd("b1"), heldResult); done.FollowUp == nil || s.closed() {
+		t.Fatalf("reply a task ended during: %+v closed=%v", done, s.closed())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !s.closed() {
+		if time.Now().After(deadline) {
+			t.Fatal("stdin still open after the grace")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if done := s.feed(heldInit, heldStart("b2"), heldResult); done.Type != agent.EventDone || done.FollowUp != nil {
+		t.Fatalf("reply after stdin closed offered a follow-up: %+v", done)
 	}
 }
 
@@ -516,6 +615,7 @@ func TestParseKeepsUnresolvedBackgroundTasksOpen(t *testing.T) {
 				t.Fatal("closed stdin while the background task was unresolved")
 			}
 			p.handleLine([]byte(`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`), out)
+			p.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s"}`), out)
 			p.handleLine([]byte(`{"type":"result","subtype":"success","usage":{}}`), out)
 			if !stdin.closed {
 				t.Fatal("kept stdin open after the running list became empty")
@@ -767,9 +867,11 @@ func TestOnlyAWrittenFollowUpsEchoIsTaken(t *testing.T) {
 		t.Fatalf("log = %q", line)
 	}
 	feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`)
+	feed(`{"type":"system","subtype":"init","session_id":"s"}`)
 	if done := feed(`{"type":"result","subtype":"success","usage":{}}`); len(done) != 1 || done[0].FollowUp == nil || stdin.closed {
 		t.Fatalf("reply with a follow-up waiting = %+v closed=%v", done, stdin.closed)
 	}
+	feed(`{"type":"system","subtype":"init","session_id":"s"}`)
 	if got := feed(`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"status?"}]},"isReplay":true}`); len(got) != 1 || got[0].Type != agent.EventFollowUp {
 		t.Fatalf("follow-up echo = %+v", got)
 	}

@@ -3,16 +3,21 @@ import { test } from "node:test";
 
 import { ArrivalMeter, AudioClock, InputQueue, Trackpad, WheelSteps, audioSupported, chooseCodec, decodeBase64, fitSize, keyEvents, mouseButton, pasteIsNew, toScreen } from "./screen.js";
 
-/* A send that waits until the test lets it finish, so a test can act while a
-   request is in flight. */
+/* A send that waits until the test lets it finish, so a test can act while
+   requests are in flight. `release` finishes every request in flight. */
 function heldSend() {
   const sent = [];
-  let release = () => {};
+  let waiting = [];
   const send = (body) => {
     sent.push(body);
-    return new Promise((resolve) => (release = resolve));
+    return new Promise((resolve) => waiting.push(resolve));
   };
-  return { sent, send, release: () => release() };
+  const release = () => {
+    const done = waiting;
+    waiting = [];
+    for (const resolve of done) resolve();
+  };
+  return { sent, send, release };
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -51,32 +56,33 @@ test("arrival feedback joins acknowledgements and keeps the latest arrival", asy
   release();
 });
 
-test("input keeps one request in flight and joins what comes meanwhile", async () => {
+test("input goes at once beside feedback, one request per lane, joining what comes meanwhile", async () => {
   const { sent, send, release } = heldSend();
   const q = new InputQueue(send);
   q.setViewer("v1");
+  q.acknowledge(1);
   q.push({ t: "m", x: 1, y: 1 });
-  strictEqual(sent.length, 1);
+  strictEqual(sent.length, 2, "input does not wait for the acknowledgement");
+  deepStrictEqual(sent[0], { viewer: "v1", ack: 1, key: false });
+  deepStrictEqual(sent[1], { viewer: "v1", events: [{ t: "m", x: 1, y: 1 }] });
   q.push({ t: "m", x: 2, y: 2 }, { t: "m", x: 3, y: 3 });
   q.push({ t: "b", x: 3, y: 3, b: 1, d: true });
   q.push({ t: "m", x: 4, y: 4 });
   q.acknowledge(5);
   q.acknowledge(4);
-  strictEqual(sent.length, 1);
+  strictEqual(sent.length, 2, "each lane holds one request");
   release();
   await tick();
-  strictEqual(sent.length, 2);
-  deepStrictEqual(sent[1], {
-    viewer: "v1",
-    ack: 5,
-    key: false,
-    events: [{ t: "m", x: 3, y: 3 }, { t: "b", x: 3, y: 3, b: 1, d: true }, { t: "m", x: 4, y: 4 }],
-  });
+  strictEqual(sent.length, 4);
+  deepStrictEqual(sent.slice(2).sort((a, b) => ("events" in a) - ("events" in b)), [
+    { viewer: "v1", ack: 5, key: false },
+    { viewer: "v1", events: [{ t: "m", x: 3, y: 3 }, { t: "b", x: 3, y: 3, b: 1, d: true }, { t: "m", x: 4, y: 4 }] },
+  ]);
   release();
   await tick();
-  strictEqual(sent.length, 2, "nothing new, nothing sent");
+  strictEqual(sent.length, 4, "nothing new, nothing sent");
   q.requestKey();
-  strictEqual(sent[2].key, true);
+  strictEqual(sent[4].key, true);
 });
 
 test("input waits for a viewer and starts afresh with a new one", async () => {
@@ -86,7 +92,7 @@ test("input waits for a viewer and starts afresh with a new one", async () => {
   strictEqual(sent.length, 0);
   q.setViewer("v2");
   q.acknowledge(1);
-  deepStrictEqual(sent[0], { viewer: "v2", ack: 1, key: false, events: [] });
+  deepStrictEqual(sent, [{ viewer: "v2", ack: 1, key: false }]);
   release();
 });
 
@@ -189,6 +195,23 @@ test("the codec is the best both ends have", async () => {
 
 test("base64 decodes to bytes", () => {
   deepStrictEqual([...decodeBase64("AAEC/w==")], [0, 1, 2, 255]);
+});
+
+test("the quality preset travels once on the feedback lane", async () => {
+  const { sent, send, release } = heldSend();
+  const q = new InputQueue(send);
+  q.setViewer("v1");
+  q.setQuality("low");
+  deepStrictEqual(sent[0], { viewer: "v1", ack: 0, key: false, quality: "low" });
+  q.acknowledge(1);
+  release();
+  await tick();
+  strictEqual(sent[1].quality, undefined);
+  q.setQuality("high");
+  q.setViewer("v2"); // a reconnect: the stream says it again after hello
+  release();
+  await tick();
+  strictEqual(sent.length, 2);
 });
 
 test("the sound flag travels once, and again for a new viewer", async () => {

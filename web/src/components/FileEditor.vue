@@ -7,13 +7,18 @@
    caret and its selection. Both wrap, in the same font at the same size, so
    the two layers break lines identically and stay aligned with no scroll
    syncing at all. The coloured copy sizes the wrapper; the textarea fills
-   it, so typing needs no synchronous height measurements. */
+   it, so typing needs no synchronous height measurements.
+
+   Line numbers ride on the same layer. Each line's span numbers itself with
+   a CSS counter in an absolutely placed ::before, which sits where the line
+   starts and is moved into a gutter that both layers leave as padding, so a
+   wrapped line keeps one number and nothing needs measuring. */
 import { computed, nextTick, ref, watch } from "vue";
 
-import { editFile } from "../store";
+import { S, editFile } from "../store";
 import { highlightLines, langOf } from "../highlight";
 import { useTextHistory } from "../text-history";
-import { revealText } from "../file-editor";
+import { fillParagraph, revealText } from "../file-editor";
 import { vTabScroll } from "../tab-scroll";
 
 const props = defineProps({ tab: { type: Object, required: true }, large: Boolean });
@@ -29,10 +34,29 @@ const history = useTextHistory(text, (value) => editFile(props.tab, value));
 /* The trailing newline is deliberate: without it the last line of the <pre>
    collapses and the caret sits a line above its own text. */
 const coloured = computed(() => highlightLines(text.value, lang.value));
+// Large files have no coloured layer to number, and stay plain.
+const numbered = computed(() => S.lineNumbers && !props.large);
+const gutter = computed(() =>
+  numbered.value ? { "--gutter": `${String(coloured.value.length).length + 1}ch` } : null,
+);
 
 function onInput(e) {
   history.input(e);
   editFile(props.tab, e.target.value);
+}
+
+/* Alt+Q fills the paragraph at the caret, or those in the selection, to the
+   column General sets. Matched on the physical key: on macOS Option+Q types
+   a character. */
+function onFill(e) {
+  e.preventDefault();
+  const el = e.target;
+  const next = fillParagraph(el.value, el.selectionStart, el.selectionEnd, S.fillColumn);
+  if (!next) return;
+  el.value = next.text;
+  el.setSelectionRange(next.start, next.end);
+  history.input({ target: el });
+  editFile(props.tab, el.value);
 }
 
 /* Tab indents rather than moving to the next control: this is an editor.
@@ -41,6 +65,7 @@ function onInput(e) {
 function onKey(e) {
   if (props.tab.readOnly) return;
   if (history.keydown(e)) return;
+  if (e.code === "KeyQ" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) return onFill(e);
   if (e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
   e.preventDefault();
   const el = e.target;
@@ -130,8 +155,8 @@ function scroller(el) {
   <!-- The padding is on both layers, not here: `inset: 0` aligns the coloured
        copy with the wrapper's padding box, so any padding here would offset
        one layer from the other. -->
-  <div class="editor font-mono text-xs" :class="{ 'large-editor': large }">
-    <pre v-if="!large" ref="layer" aria-hidden="true"><code v-if="lang"><span v-for="(line, i) in coloured" :key="i" v-html="line + '\n'"></span></code><code v-else v-text="text + '\n'"></code></pre>
+  <div class="editor font-mono text-xs" :class="{ 'large-editor': large, numbered }" :style="gutter">
+    <pre v-if="!large" ref="layer" aria-hidden="true"><code v-if="lang || numbered"><span v-for="(line, i) in coloured" :key="i" v-html="line + '\n'"></span></code><code v-else v-text="text + '\n'"></code></pre>
     <textarea
       ref="area"
       v-tab-scroll="[tab, large ? 'large-edit' : 'overlay-edit']"

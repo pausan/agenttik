@@ -37,6 +37,7 @@ export const ACTIONS = [
   { id: "file.goto", group: "Files", what: "Go to file", keys: [primaryChord("P")] },
   { id: "file.save", group: "Files", what: "Save the file in front", keys: [primaryChord("S")] },
   { id: "file.indent", group: "Files", what: "Indent, with the caret in a file", keys: ["Tab"], fixed: true },
+  { id: "file.fill", group: "Files", what: "Wrap the paragraph at the caret, or the selection, to the column set in General", keys: ["Alt+Q"], fixed: true },
   { id: "edit.undo", group: "Files", what: "Undo / redo file and draft edits", keys: [primaryChord("Z"), primaryChord("Y")], fixed: true },
   { id: "image.zoom", group: "Files", what: "Zoom a previewed image in, out, or to its own pixels, in the desktop app", keys: [primaryChord("+"), primaryChord("-"), primaryChord("0")], fixed: true },
 

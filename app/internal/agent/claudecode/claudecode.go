@@ -333,6 +333,9 @@ type streamParser struct {
 	hasBreakdown  bool
 	// followUp is offered on every reply that leaves the turn open.
 	followUp *agent.FollowUp
+	// endedBefore is how many tasks had ended as the reply started (init),
+	// so its result can tell whether one ended during it.
+	endedBefore int
 }
 
 // readLine reads one line of any length, which matters because tool results
@@ -361,6 +364,13 @@ func (p *streamParser) handleLine(line []byte, out chan<- agent.Event) {
 	case "system":
 		switch env.Subtype {
 		case "init":
+			// Every reply starts here, one answering a held-back task
+			// notification included: its result decides about stdin. A task
+			// that ended before it is what woke the agent, not held back.
+			if p.host != nil {
+				p.host.disarm()
+			}
+			_, p.endedBefore = p.taskCounts()
 			if env.SessionID != "" {
 				out <- agent.Event{Type: agent.EventSessionStarted, ProviderSessionID: env.SessionID}
 			}
@@ -402,12 +412,12 @@ func (p *streamParser) handleLine(line []byte, out chan<- agent.Event) {
 			out <- agent.Event{Type: agent.EventApprovalResolved, Approval: &agent.Approval{ID: env.RequestID}}
 		}
 	case "rate_limit_event":
-		// The CLI names its own subscription allowance here. It is the only
-		// place it does, and it only appears once a bucket is near its
-		// ceiling, so the reading is stored and shown with its age rather
-		// than expected on every turn.
+		// The CLI volunteers its own subscription allowance here. The reading
+		// is stored and shown with its age, and stands in when /usage fails.
 		if env.RateLimitInfo != nil {
-			out <- agent.Event{Type: agent.EventLimits, Limits: env.RateLimitInfo.limits()}
+			if limits := env.RateLimitInfo.limits(); len(limits) > 0 {
+				out <- agent.Event{Type: agent.EventLimits, Limits: limits}
+			}
 		}
 	case "assistant":
 		// Every assistant message names the prompt that produced it. Only a
@@ -474,7 +484,9 @@ func (p *streamParser) handleLine(line []byte, out chan<- agent.Event) {
 		// agent said it would wait for, so stdin stays open until a reply
 		// ends with none running and no prompt waiting. Meanwhile the turn
 		// takes the user's prompts.
-		if p.host != nil && p.host.open() && (p.hasBackgroundTasks() || !p.host.closeIfTaken()) {
+		running, ended := p.taskCounts()
+		held := ended > p.endedBefore
+		if p.host != nil && p.host.keepOpen(running > 0, held) {
 			if p.followUp == nil {
 				p.followUp = agent.NewFollowUp(p.host.sendUser)
 			}
@@ -484,18 +496,20 @@ func (p *streamParser) handleLine(line []byte, out chan<- agent.Event) {
 	}
 }
 
-// A task list and individual status updates describe the same tasks. Use
-// their latest states so a missing list refresh cannot leave a stale count.
-// Unknown states keep stdin open rather than risk interrupting active work.
-func (p *streamParser) hasBackgroundTasks() bool {
+// taskCounts counts the tasks still running and those that ended. A task
+// list and individual status updates describe the same tasks; their latest
+// states are used so a missing list refresh cannot leave a stale count.
+// Unknown states count as running rather than risk interrupting active work.
+func (p *streamParser) taskCounts() (running, ended int) {
 	for _, t := range p.tasks {
 		switch t.Status {
 		case "completed", "failed", "stopped":
+			ended++
 		default:
-			return true
+			running++
 		}
 	}
-	return false
+	return running, ended
 }
 
 // backgroundChanged reconciles the CLI's list of running background tasks

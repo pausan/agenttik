@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, onUnmounted, ref } from "vue";
 
 import {
   PROJECT_KEYS,
@@ -29,6 +29,7 @@ import {
 import { isMobile, SEGMENTED } from "../ui";
 import { beginDrag } from "../drag";
 import { projectDot } from "../task-attention";
+import { taskAge } from "../task-age.js";
 import { sourceLabel } from "../profiles";
 import FileTree from "./FileTree.vue";
 import ProfilePicker from "./ProfilePicker.vue";
@@ -100,6 +101,13 @@ defineExpose({
 
 
 const renaming = ref(""); // the task whose title is being edited
+
+/* Ages count in days, so a slow clock is enough. A task running or waiting in
+   the queue is in play however long ago it last started. */
+const now = ref(Date.now());
+const clock = setInterval(() => { now.value = Date.now(); }, 10 * 60 * 1000);
+onUnmounted(() => clearInterval(clock));
+const ageOf = (s) => s.status === "running" || s.queue_count > 0 ? "" : taskAge(s.last_active_at, now.value);
 
 /* Folded projects live in the store, since Alt and a project's letter folds
    it as well as the chevron does. */
@@ -318,6 +326,7 @@ function onTaskStart(e, projectID) {
               :number="taskNumber(p, s)"
               :job="s.schedule_id"
               :project-id="p.id"
+              :age="ageOf(s)"
               :stoppable="s.status === 'running' || s.queue_count > 0"
               :archive="s.status !== 'running' && s.queue_count === 0"
               @stop="stopTask(s.id)"

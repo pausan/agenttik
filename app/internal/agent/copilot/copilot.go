@@ -263,7 +263,8 @@ func (p *streamParser) handleLine(line []byte, out chan<- agent.Event) {
 		p.total.CacheWriteTokens += usage.CacheWriteTokens
 		p.total.CostUSD += usage.CostUSD
 		p.hasUsage = true
-		if usage.ContextTokens > 0 {
+		// A subagent's prompt fills its own context, not the main one.
+		if usage.ContextTokens > 0 && data.ParentToolCallID == "" {
 			out <- agent.Event{Type: agent.EventUsage, Usage: &agent.Usage{
 				ContextTokens: usage.ContextTokens,
 			}}

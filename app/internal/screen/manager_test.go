@@ -6,6 +6,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"time"
@@ -92,9 +93,10 @@ func TestViewerSendsFramesOnlyWhenTheScreenChanges(t *testing.T) {
 	}
 }
 
-// A screen that stops changing is encoded once more at higher quality, and
-// then nothing more is sent. VP8 and JPEG have nothing to add.
-func TestViewerRefinesAStillScreenOnce(t *testing.T) {
+// A screen that stops changing is encoded again at higher quality, a finer
+// quantizer each step, and then nothing more is sent. VP8 and JPEG have
+// nothing to add.
+func TestViewerRefinesAStillScreenInSteps(t *testing.T) {
 	for _, codec := range Codecs() {
 		t.Run(codec, func(t *testing.T) {
 			m, f := fakeManager(t, 320, 200)
@@ -105,7 +107,11 @@ func TestViewerRefinesAStillScreenOnce(t *testing.T) {
 			defer v.Close()
 			next(t, v, "hello")
 			v.Ack(next(t, v, "frame").Seq)
-			f.Fill(10, 70, 200, 100, 255, 0, 0)
+			// Busy detail, which motion leaves blurred.
+			rng := rand.New(rand.NewPCG(3, 4))
+			for i := 0; i < 400; i++ {
+				f.Fill(rng.IntN(310), rng.IntN(190), 1+rng.IntN(9), 1+rng.IntN(9), byte(rng.IntN(256)), byte(rng.IntN(256)), byte(rng.IntN(256)))
+			}
 			moved := next(t, v, "frame")
 			v.Ack(moved.Seq)
 			if codec == "vp8" || codec == "jpeg" {
@@ -113,12 +119,68 @@ func TestViewerRefinesAStillScreenOnce(t *testing.T) {
 				return
 			}
 			quiet(t, v, settleDelay*2/3)
-			refined := next(t, v, "frame")
-			if refined.Key || refined.Seq != moved.Seq+1 || refined.SW != 320 || refined.Codec != codec {
-				t.Fatalf("refined frame %+v", refined)
+			last, steps := moved, 0
+			for {
+				select {
+				case refined := <-v.Messages():
+					if refined.Type != "frame" {
+						continue
+					}
+					if refined.Key || refined.Seq != last.Seq+1 || refined.SW != 320 || refined.Codec != codec || !refined.refine {
+						t.Fatalf("refined frame %+v", refined)
+					}
+					steps++
+					last = refined
+					v.Ack(refined.Seq)
+					continue
+				case <-time.After(2 * settleDelay):
+				}
+				break
 			}
-			v.Ack(refined.Seq)
-			quiet(t, v, 2*settleDelay)
+			if steps == 0 || steps > len(refineRungs) {
+				t.Fatalf("%d refinement steps from quantizer %d", steps, moved.q)
+			}
+		})
+	}
+}
+
+func TestNextRung(t *testing.T) {
+	for _, c := range []struct{ held, floor, want int }{
+		{56, 4, 24}, {24, 4, 16}, {25, 4, 24}, {6, 4, 4}, {4, 4, 0}, {28, 16, 24}, {16, 16, 0}, {30, 24, 24}, {20, 24, 0},
+	} {
+		if got := nextRung(c.held, c.floor); got != c.want {
+			t.Errorf("held %d, floor %d: %d, want %d", c.held, c.floor, got, c.want)
+		}
+	}
+}
+
+// A new preset starts the stream again from a keyframe, at the preset's
+// size: Low halves a 1080p screen. JPEG keeps the size.
+func TestViewerSwitchesQuality(t *testing.T) {
+	for _, codec := range Codecs() {
+		t.Run(codec, func(t *testing.T) {
+			m, _ := fakeManager(t, 1920, 1080)
+			v, err := m.Watch(codec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer v.Close()
+			next(t, v, "hello")
+			first := next(t, v, "frame")
+			v.Ack(first.Seq)
+			if first.W != 1920 {
+				t.Fatalf("auto frame %dx%d", first.W, first.H)
+			}
+			v.SetQuality("nonsense")
+			v.SetQuality("low")
+			low := next(t, v, "frame")
+			want := 960
+			if codec == "jpeg" {
+				want = 1920
+			}
+			if !low.Key || low.W != want || low.SW != 1920 {
+				t.Fatalf("low frame key %v, %dx%d of %dx%d", low.Key, low.W, low.H, low.SW, low.SH)
+			}
 		})
 	}
 }
@@ -198,7 +260,7 @@ func TestViewerArrivalFeedback(t *testing.T) {
 	v.Received(1, 1000, 600) // already recorded
 	v.Received(2, 1233, 600) // 200 ms more delay
 	v.Ack(2)
-	if len(v.rate.delays) != 2 || v.rate.kbps != 540 || v.rate.queue != 200*time.Millisecond || v.rate.srtt == 0 {
+	if len(v.rate.delays) != 2 || v.rate.kbps != 540 || v.rate.queue != 200*time.Millisecond || v.rate.minRTT == 0 {
 		t.Fatalf("feedback: %+v", v.rate)
 	}
 	// An acknowledgement may arrive after the timeout cleared its frames.

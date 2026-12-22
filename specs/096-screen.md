@@ -32,9 +32,11 @@ The shim is the whole API agenttik uses: `avx_abi`, `avx_open`, `avx_encode`,
 `aop_close` for sound, with plain integers and pointers.
 libvpx's own API takes structs whose layout changes between versions and a variadic control
 call that cannot be made portably from Go. The shim also converts BGRA to
-I420 or I444 (BT.601), optionally halving each side by averaging.
-`avx_encode` can hold one frame to a lower quantizer ceiling, then restores
-the stream's own.
+I420 or I444 (BT.601), optionally dividing each side by 2–4 by averaging.
+`avx_encode` can hold one frame to a lower quantizer ceiling, then
+restores the stream's own; given no screen, it encodes the one
+it holds again without converting it. It reports each frame's quantizer
+and, when the encoder was opened to measure it, its PSNR.
 
 Settings come from measurements of 1080p desktop video (scrolling and typing):
 
@@ -44,10 +46,10 @@ Settings come from measurements of 1080p desktop video (scrolling and typing):
 | VP9 quality level 28 | Against 40: scrolling text at 42.6 dB PSNR instead of 37.5, for about 25% more bits and the same time |
 | Keyframes cover at least 250 ms | libvpx budgets a frame by its duration; a first frame of 1 ms came out at 31 dB, 250 ms gives 51 dB at any cap |
 | 4:4:4 when the browser decodes it | 4:2:0 alone caps a desktop near 36 dB in RGB; 4:4:4 scrolled at 44.8 dB against 35.7, for 18% more time (10.3 against 8.7 ms) and 13% more bits |
-| A still screen refined once (VP9) | After a full-screen scroll at 8 Mbps, one frame at quantizer 4 lifts 44.9 dB to 50.0 for about 130 KB; a second pass adds 0.3 dB |
+| A still screen refined in steps (VP9) | After a full-screen scroll at 8 Mbps, quantizer 4 lifts 44.9 dB to 50.0 for about 130 KB. Stepping down 24, 16, 10, 6, 4 costs about as much in all (34–52 KB against 34–44 KB on a synthetic page) with no step above 21 KB, so a change waits behind a small frame. Refining at speed 6 instead of 8 saved nothing |
 | VP9 speed 8, screen tuning, `aq-mode 3`, row multithreading | About 30% smaller than VP8 when scrolling, at equal SSIM |
 | VP8 speed 12, static threshold 100 | Above 12, quality falls apart in motion and bitrate doubles |
-| No lookahead, keyframes only on request | Lowest latency; a keyframe costs 10–30× a delta |
+| No lookahead, keyframes only on request | Lowest latency; a keyframe costs 10–30× a delta. VP9's one-pass constant quality ignores the disabled keyframe mode and starts one every `kf_max_dist` frames (128 by default), so that is set out of reach |
 | Up to 4 threads | 1080p scrolling encodes in about 10 ms a frame, conversion included |
 
 `go test ./app/internal/screen/vpx -bench .` checks keyframes, a first
@@ -104,6 +106,12 @@ HIToolbox and AppKit through purego, so it builds without cgo like the rest:
   Accessibility is needed for input: without it macOS drops posted events, so
   input fails, and `GET /api/screen` carries the reason as `control`. It is
   asked again at most every two seconds until allowed.
+- **Session:** input goes to agenttik's own login session. At the screen,
+  events enter as if from the keyboard and mouse (`kCGHIDEventTap`). Those
+  reach whoever is at the screen, so a session in the background, such as a
+  second user's Screen Sharing login, posts to the session instead
+  (`kCGSessionEventTap`). `CGSessionCopyCurrentDictionary` says which, read
+  again when two seconds old, so a user switch is followed.
 - **Capture:** a `CGDisplayStream` at the display's size in pixels, BGRA,
   without the pointer, at most 30 frames a second. It delivers a frame only
   when the screen changes, and each frame bumps the change count. The newest
@@ -252,17 +260,23 @@ Mbps. It reports the latest frame's arrival time on its monotonic clock and
 payload throughput over the last second. The difference between arrival and
 send times includes a constant clock offset; the smallest difference in the
 last ten seconds is the baseline, so no clock synchronization is needed.
-Delay above that baseline measures queueing. More than 100 ms cuts the cap
-by 15%, or to 90% of measured throughput if lower. Cuts wait at least 300 ms
-plus the queue delay and pause while the queue drains. Below 50 ms for 500 ms,
-the cap grows by 6% every 200 ms. VP8/VP9 reconfigure in place when the cap
-changes by more than 5%.
+Delay above that baseline, less the frame's own time on the link at the
+cap, measures queueing: on a slow link a large frame alone takes tens of
+milliseconds. More than 50 ms cuts the cap by 15%, or to 90% of measured
+throughput if lower. Cuts wait at least 300 ms plus the queue delay and pause
+while the queue drains. Below 25 ms for 500 ms, the cap grows by 6% every 200
+ms, but only while the viewer receives at least half of it: a still screen's
+small frames cross a full link calmly too, and a cap grown on them overran
+a 1 Mbps link by 70% at the next scroll. VP8/VP9 reconfigure in place when
+the cap changes by more than 5%.
 
 **Pacing.** The frame rate follows the cap, budgeting 30 kbit per frame,
 with a floor of 5 fps and a ceiling of 30 fps. A viewer acknowledges each
-frame it has drawn. Its unacknowledged window allows one smoothed round trip
-plus 100 ms of frames and bytes at the cap, with bounds of 4–30 frames and a
-48 KB byte floor. While either window is full, no new frame is grabbed.
+frame it has drawn. Its unacknowledged window allows the shortest round trip
+of the last ten seconds plus 40 ms of frames and bytes at the cap, with
+bounds of 2–30 frames and a 16 KB byte floor. The shortest rather than a
+smoothed round trip: queueing lengthens round trips and must not widen the
+window that lets it grow. While either window is full, no new frame is grabbed.
 This bounds latency by what is in flight through the desktop window, remote
 profile and quick tunnel. Acknowledgements missing for two seconds are
 assumed lost. An older client without arrival reports keeps the starting cap
@@ -273,20 +287,37 @@ the viewer asks (`RequestKey`, after a decode error).
 
 **Refinement.** Frames in motion are encoded at the stream's quality. When
 the screen has not changed for 300 ms after a frame, VP9 encodes the same
-screen once more with the quantizer held low, as remote desktops "top off"
-a still picture. The ceiling follows the cap, keeping the frame near half a
-second of the link: 4 from 4 Mbps, 10 from 1.5, 16 from 600 kbit/s, else
-24. It waits for the acknowledgement window like any frame, and only one is
-sent per still period. VP8 refuses a new quantizer range mid-stream and its
-static threshold skips unchanged blocks, so it and JPEG are not refined.
+screen again with the quantizer held lower, as remote desktops "top off" a
+still picture, in steps: the next of 24, 16, 10, 6 and 4 below the
+quantizer the viewer's picture has, down to a floor. The encoder still holds
+the screen, so it is not converted again. Each step waits for the
+acknowledgement window like any frame, and until the last one has crossed
+the link at the cap, so steps never queue behind each other; a change
+stops the steps, and one not yet sent is never sent. The floor follows the
+cap, keeping all the steps together near half a second of the link: 4 from
+4 Mbps, 10 from 1.5, 16 from 600 kbit/s, else 24, unless the quality preset
+fixes it. VP8 refuses a new quantizer range mid-stream and its static
+threshold skips unchanged blocks, so it and JPEG are not refined.
+
+**Quality presets.** A viewer can ask for one (`quality` on its feedback
+lane); a new one starts the stream again from a keyframe. The link still
+sets the cap and the frame rate under every preset.
+
+| Preset | Largest encoded size | Quality level (VP8/VP9) | Refined to | Best JPEG |
+|--------|----------------------|-------------------------|------------|-----------|
+| Auto (default) | 2560×1600 | 28 (VP9), 30 (VP8) | by the cap | 75 |
+| Low | 1280×800 | 40 | 16 | 45 |
+| Medium | 2560×1600 | 34 | 10 | 60 |
+| High | 2560×1600 | 24 | 4 | 85 |
+
+A screen larger than its preset's size is divided by 2, 3 or 4 to fit
+(averaging each block), so Low sends a 1080p screen at 960×540 and a 4K one
+at 1280×720, and the others halve a 4K screen. JPEG keeps the screen's size.
 
 **JPEG fallback.** With no VP8/VP9 library, or for a client without
 WebCodecs, frames are 64-row bands; only the bands that differ from the last
 frame are sent. Each is encoded on its own core at quality 25–75, following
 the viewer's cap. JPEG quality and frame pacing reduce traffic; the cap is approximate.
-
-Screens wider than 2560 or taller than 1600 are halved before VP8/VP9
-encoding.
 
 Sound goes out as it is captured and is not paced by acknowledgements; its
 bytes are not counted in the rate control, which reads the link from frames.
@@ -329,8 +360,29 @@ at once receives. On a Ryzen AI 9 365:
 Grabbing a 1080p screen over MIT-SHM takes 0.9 ms, comparing it with the last
 0.2 ms, and VP9-encoding an unchanged one 3.6 ms.
 
+`AGENTTIK_SCREEN_MEASURE=1 go test ./app/internal/screen -run TestScreenLatency -v`
+sends the stream of a 1080p Xvfb through a simulated link (`simLink`: one
+frame at a time at the link's rate, acknowledged after the one-way delay)
+and reports how long changes take to arrive: each frame of a scroll, and a
+red word drawn 100–900 ms after a scroll stops, while the screen is being
+refined. `AGENTTIK_SCREEN_QUALITY` picks the preset, `AGENTTIK_SCREEN_LINKS`
+the links. VP9 4:4:4, Auto, worst case per row:
+
+| Link | Scroll p50 / p95 | Word after a scroll stops | Largest frame |
+|------|------------------|---------------------------|---------------|
+| 1 Mbit/s, 50 ms each way | 89 / 109 ms | 75–101 ms | 8 KB |
+| 4 Mbit/s, 20 ms | 44 / 62 ms | 43–60 ms | 8 KB |
+| LAN, 1 ms | 18 / 40 ms | 24–32 ms | 10 KB |
+
+Before stepped refinement, the keyframe fix and the rate changes, the 1
+Mbit/s link measured 96 ms / 1.16 s while scrolling and up to 711 ms for a
+word, with 150–170 KB frames. This page is cheap to encode, so Low and High
+measure about the same as Auto here; Low pays off where a busy screen fills
+the link.
+
 Tests use `screen.Fake`: frames only on change, changed bands only, keyframes
-on request, one refinement of a still VP9 screen and none for VP8 or JPEG,
+on request, refinement of a still VP9 screen in finer steps and none for
+VP8 or JPEG, a new preset's keyframe at its size,
 pacing by acknowledgement, input order and release on close,
 clipboard forwarding, screenshot scaling and action coordinates. Rate tests
 cover growth, congestion, recovery, bounded history and a busy VP9 screen
@@ -352,7 +404,7 @@ viewer at once.
 | `GET /api/screen` | `{enabled, same_machine, available, reason, control, width, height, os, codecs, audio}`; `control` says why input will not arrive, `audio` that sound can be asked for |
 | `PUT /api/screen` | `{enabled}` |
 | `GET /api/stream/screen?codec=vp9\|vp8\|jpeg` | one viewer's messages, as SSE `data:` JSON |
-| `POST /api/screen/input` | `{viewer, ack, key, events, received?, audio?}`: input, the last frame drawn, a keyframe request, arrival feedback and whether to send sound |
+| `POST /api/screen/input` | `{viewer, ack, key, events, received?, audio?, quality?}`: input, the last frame drawn, a keyframe request, arrival feedback, whether to send sound and the quality preset (`auto`, `low`, `mid`, `high`) |
 | `GET`/`PUT /api/screen/clipboard` | `{text}` |
 | `GET /api/screen/shot?width=&format=png\|jpeg` | a screenshot; `X-Screen-Width/Height` and `X-Image-Width/Height` headers |
 | `POST /api/screen/actions` | `{width, height, actions}`; answers `{cursor: {x, y}}` |
@@ -361,8 +413,11 @@ Frames travel over SSE and input over POST, like terminals: the desktop window
 cannot hold a WebSocket. Frame payloads are base64. The stream is gzipped when
 the client accepts it, which wins back most of base64's third. The same SSE
 carries over remote profiles and through the quick tunnel's websocket bridge
-unchanged. A viewer keeps one input request in flight, which also carries its
-acknowledgements. Optional `received: {seq, at, kbps}` gives the latest
+unchanged. A viewer sends in two lanes, each with one request in flight:
+input, and feedback (acknowledgements, arrival, keyframe, sound and
+quality requests). Input goes at once even while feedback is on its way, so a key
+does not wait a round trip behind an acknowledgement; its lane keeps events
+in order. Optional `received: {seq, at, kbps}` gives the latest
 frame's arrival time in milliseconds and its recent payload throughput in
 kbit/s. The server applies it before discarding acknowledged frames. Unknown,
 repeated and invalid reports are ignored. Reconnecting starts a new viewer
@@ -411,7 +466,12 @@ decoder and asks for a keyframe. JPEG bands are decoded with
 `createImageBitmap` and drawn at their rows. The canvas keeps the screen's
 shape at the largest size the pane allows. The toolbar shows codec, frames
 drawn per second, bitrate (frames and sound) and screen size, in tabular
-digits. Its height is fixed, and in full screen so is its width (34 rem, less
+digits. Its **quality** menu (a gauge and the preset's name) offers Auto,
+Low, Medium and High; the choice is kept in `localStorage`
+(`screen.quality`) and sent after each `hello` unless it is Auto, so a
+reconnect keeps it. The menu opens inside the bar rather than in a portal,
+since in full screen only the tab's element shows, and does not start a bar
+drag; closing it gives the keyboard back to the screen. Its height is fixed, and in full screen so is its width (34 rem, less
 on a narrow screen), so it does not shrink when the numbers do.
 
 **Sound** (`AudioPlayer`, `AudioClock` in `screen.js`). The toolbar's
@@ -496,9 +556,9 @@ opaque under the pointer, and its button exits. The toolbar can be dragged
 anywhere but its buttons (a move cursor), stays wholly on screen, and its place
 is kept in `localStorage` (`screen.bar`).
 
-Tests: `web/src/screen.test.js` covers the input queue (one request in flight,
-coalescing, newest acknowledgement and arrival report, the sound flag once
-per viewer), throughput after startup and idle, key translation (text
+Tests: `web/src/screen.test.js` covers the input queue (input beside
+feedback, one request per lane, coalescing, newest acknowledgement and arrival report, the sound flag and
+the quality preset once per viewer), throughput after startup and idle, key translation (text
 against keys, Cmd as Ctrl, AltGr, Option, released typed keys), `pasteIsNew`, pointer, fit
 and wheel arithmetic, every trackpad gesture, codec choice, Opus support and
 sound scheduling (lead, growth after running dry, restart after a gap,
@@ -508,6 +568,7 @@ VP9 4:4:4, VP9 4:2:0 (a browser refusing profile 1) and JPEG it turns sharing on
 arrival feedback, a right click and a key reaching xev, clipboard both ways,
 a paste leaving a remote copy alone when the local write was refused,
 full screen in and out with the keyboard locked and Alt+Tab reaching xev,
+the quality menu switching to Low in full screen and the screen still drawn,
 its toolbar dragged against an edge and keeping
 its size when the numbers drop to 0 fps and 0 kbps, and 0 fps on a still screen.
 With `pactl` and `paplay` each server records a null sink of the test's own

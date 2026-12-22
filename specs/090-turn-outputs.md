@@ -45,7 +45,8 @@ The transcript re-reads the session when a turn ends, which refreshes it.
   page can be commented on ([091](091-page-annotations.md)). It starts
   480 px tall and can be resized vertically, because the frame cannot
   measure a page on another origin.
-- **Tables** are a card with the CSV preview, at most 320 px tall.
+- **Tables** are a card with the CSV preview, at most 320 px tall. The
+  card loads the raw bytes, up to 16 MiB ([089](089-csv-preview.md)).
 - **Images** are previews up to 320 px high, served through the same preview
   route. Clicking one opens a zoomable dialog with **Circle an area** and
   **Ask in thread** ([092](092-threads.md)), anchored to the turn's last stored

@@ -986,31 +986,50 @@ func (r *Runner) ForceQueued(sessionID string, queuedID int64, mismatch Mismatch
 	}
 
 	r.mu.Lock()
-	if _, pending := r.forced[sessionID]; pending {
+	turn, running := r.active[sessionID]
+	if next, pending := r.forced[sessionID]; pending {
 		r.mu.Unlock()
-		return nil, ErrForcePending
+		if next.id != queuedID {
+			return nil, ErrForcePending
+		}
+		// Asked again for the same prompt: the turn it waits on is taking
+		// too long to end, so it is ended now. The prompt starts as it
+		// releases, as the first asking arranged.
+		turn.cancel()
+		return nil, nil
 	}
 	done := make(chan error, 1)
-	turn, running := r.active[sessionID]
 	if running {
 		r.forced[sessionID] = forcedPrompt{id: queuedID, done: done}
 	}
 	r.mu.Unlock()
 
-	if !running {
+	// A turn that stopped taking prompts is ending by itself, and its last
+	// moments are not cut short: the prompt starts as it releases. One that
+	// keeps going after its last reply — the CLI found more work after its
+	// input closed — is stopped once forceGrace runs out, as Force send says.
+	var grace <-chan time.Time
+	switch {
+	case !running:
 		// Nothing of this session's own is in the way, so start it here
 		// rather than waiting for a turn that is not coming.
 		go r.runForced(sess.ProjectID, queuedID, done)
-	} else if ending == nil {
+	case ending == nil:
 		turn.cancel()
+	default:
+		grace = time.After(forceGrace)
 	}
-	// A turn that stopped taking prompts is ending by itself, and its last
-	// moments are not cut short: the prompt starts as it releases.
-	select {
-	case err := <-done:
-		return nil, err
-	case <-time.After(forceWait):
-		return nil, nil
+	wait := time.After(forceWait)
+	for {
+		select {
+		case err := <-done:
+			return nil, err
+		case <-grace:
+			grace = nil
+			turn.cancel()
+		case <-wait:
+			return nil, nil
+		}
 	}
 }
 
@@ -1023,6 +1042,11 @@ type forcedPrompt struct {
 
 // forceWait bounds how long ForceQueued waits for the prompt to start.
 var forceWait = 30 * time.Second
+
+// forceGrace is how long ForceQueued lets a turn that is ending by itself
+// finish before stopping it. A turn whose last reply is out releases within
+// moments; one still going after that is doing new work.
+var forceGrace = 5 * time.Second
 
 var errShuttingDown = errors.New("runner is shutting down")
 

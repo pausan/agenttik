@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, ref, watch } from "vue";
 
 import { S, createSchedule, contextWindow, enqueue, enterDoes, fail, hit, limitsKey, modeChoices, openScreen, openTerminal, refreshSubscriptionLimits, screenOffered, send, setModel, setTaskMode, setTaskPermission, providerOf, stopTurn } from "../store";
-import { ago } from "../api";
+import { ago, tokens } from "../api";
 import Chord from "./Chord.vue";
 import ContextPane from "./ContextPane.vue";
 import ModelSelection from "./ModelSelection.vue";
@@ -151,6 +151,10 @@ async function choosePermission(permission) {
 const contextUsed = computed(() => S.detail?.stats.context_tokens || 0);
 const contextTotal = computed(() => contextWindow(S.detail?.session, S.detail?.stats));
 const contextPct = computed(() => contextTotal.value ? Math.min(100, Math.round((contextUsed.value / contextTotal.value) * 100)) : 0);
+/* Some API catalogues name no window, so there is a count but no percentage. */
+const contextLabel = computed(() => !contextUsed.value ? "Main context not reported"
+  : contextTotal.value ? `Main context ${contextPct.value}%`
+  : `Main context ${tokens(contextUsed.value)} tokens, window unknown`);
 const contextTone = computed(() => contextPct.value >= 90 ? "var(--color-red-500)" : contextPct.value >= 70 ? "var(--color-amber-500)" : "var(--ui-primary)");
 
 /* One pair of thresholds for every allowance reading, the ring's own: amber
@@ -407,8 +411,8 @@ function runMenuAction(action) {
               <button
                 type="button"
                 class="usage-summary"
-                :aria-label="contextUsed && contextTotal ? `Main context ${contextPct}% and subscription usage` : 'Main context not reported and subscription usage'"
-                :title="contextUsed && contextTotal ? `Main context: ${contextPct}%` : 'Main context not reported'"
+                :aria-label="contextLabel + ' and subscription usage'"
+                :title="contextLabel"
               >
                 <span
                   class="context-ring"

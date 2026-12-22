@@ -29,6 +29,7 @@ func (s *Server) branchAction(c *fiber.Ctx) error {
 		Remote      string         `json:"remote"`
 		SetUpstream bool           `json:"setUpstream"`
 		Force       string         `json:"force"`
+		Resolve     bool           `json:"resolve"`
 		Remotes     []remoteBranch `json:"remotes"`
 	}
 	if err := c.BodyParser(&body); err != nil {
@@ -81,12 +82,19 @@ func (s *Server) branchAction(c *fiber.Ctx) error {
 			return badRequest("invalid branch")
 		}
 		if body.Remote != "" {
-			return switchRemoteBranch(c, root, body.Remote, body.Branch)
+			return s.switchRemoteBranch(c, root, body.Remote, body.Branch, body.Resolve)
 		}
 		if _, err := runGit(root, "show-ref", "--verify", "--quiet", "refs/heads/"+body.Branch); err != nil {
 			return badRequest("local branch does not exist")
 		}
-		args = []string{"switch", "--no-guess", "--", body.Branch}
+		result, err := s.carryChanges(root, body.Branch, []string{"refs/heads/" + body.Branch}, body.Resolve, func() error {
+			_, err := runGitWithTimeout(root, 2*time.Minute, "switch", "--no-guess", "--", body.Branch)
+			return err
+		})
+		if err != nil {
+			return badRequest("%s", err)
+		}
+		return sendSwitch(c, result)
 	case "pull":
 		args = []string{"pull", "--ff-only"}
 	case "push":

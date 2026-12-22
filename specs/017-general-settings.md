@@ -140,6 +140,33 @@ unlocked by a click or key press; browser autoplay restrictions can keep it sile
 until that interaction. A tool approval or a question ([082](082-tool-approvals.md))
 dings once per request.
 
+## File editor
+
+**Show line numbers** is on by default and puts a gutter of line numbers in
+the file editor; a wrapped line has one number. Files too large to colour
+([087](087-large-files.md)) have no coloured layer and show none.
+**Wrap paragraphs at** sets the column `Alt+Q` fills to, 80 by default
+(20 to 400). Both are stored in this browser as `agenttik.lineNumbers` and
+`agenttik.fillColumn`, and Reset defaults restores them. The filter matches
+editor, line numbers, gutter, wrap, fill, paragraph and columns.
+
+`Alt+Q` in the editor rewraps the paragraph under the caret, or every
+paragraph the selection touches, like Emacs' fill-paragraph
+(`fillParagraph` in `file-editor.js`). A paragraph is a run of non-blank
+lines whose leads carry the same quote or line-comment markers (`>`, `//`,
+`#`, `;`, `--`), so a comment refills inside its markers and a heading stays
+apart from the text under it. A list item (`-`, `*`, `+`, `1.`) starts a new
+paragraph and its continuation lines hang under its text. Words longer than
+the column keep a line of their own. The caret stays on the same character;
+a filled selection is selected. It is one undo step, and a read-only file
+ignores it.
+
+The gutter needs no measuring: each line of the coloured layer is a span
+numbered by a CSS counter in an absolutely placed `::before`, which keeps
+the line's own height and takes the gutter's x. Both layers pad their left
+edge by the gutter width (digits of the line count, plus one `ch`), so they
+still wrap at the same width.
+
 ## Database
 
 Database appears in General. It shows the absolute database path

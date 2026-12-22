@@ -18,6 +18,7 @@ import (
 type jpegEncoder struct {
 	w, h    int
 	quality int
+	top     int // the best quality, the preset's
 }
 
 const (
@@ -28,14 +29,16 @@ const (
 func (e *jpegEncoder) Size() [2]int { return [2]int{e.w, e.h} }
 func (e *jpegEncoder) Close()       {}
 
-// SetKbps picks a quality for the cap: full quality from 2.75 Mbit/s, down
-// to 25 on the slowest links.
+// SetKbps picks a quality for the cap: the preset's best from 2.75 Mbit/s
+// (at 75), down to 25 on the slowest links.
 func (e *jpegEncoder) SetKbps(kbps int) {
-	e.quality = max(25, min(jpegQuality, 20+kbps/50))
+	e.quality = max(25, min(e.best(), 20+kbps/50))
 }
 
+func (e *jpegEncoder) best() int { return cmp.Or(e.top, jpegQuality) }
+
 // Refine adds nothing: JPEG bands are sent once, at the cap's quality.
-func (e *jpegEncoder) Refine([]byte, int, int) (Message, int, error) { return Message{}, 0, nil }
+func (e *jpegEncoder) Refine(int, int) (Message, int, error) { return Message{}, 0, nil }
 
 func (e *jpegEncoder) Encode(pix, prev []byte, _ int, key bool) (Message, int, error) {
 	stride := e.w * 4
@@ -60,7 +63,7 @@ func (e *jpegEncoder) Encode(pix, prev []byte, _ int, key bool) (Message, int, e
 			defer wg.Done()
 			for i := range work {
 				y := changed[i]
-				data, err := encodeJPEG(pix, e.w, y, min(y+bandRows, e.h), cmp.Or(e.quality, jpegQuality))
+				data, err := encodeJPEG(pix, e.w, y, min(y+bandRows, e.h), cmp.Or(e.quality, e.best()))
 				bands[i], errs[i], sizes[i] = Band{Y: y, Data: base64.StdEncoding.EncodeToString(data)}, err, len(data)
 			}
 		}()

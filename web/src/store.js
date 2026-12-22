@@ -1270,16 +1270,23 @@ export async function setScreenEnabled(enabled) {
 /* Several things ask for the project list at once — a turn starting, a tab
    opening, a drag landing — and those answers can come back in any order.
    Only the newest is worth keeping: an older one would take a running task's
-   dot off the sidebar, or put a finished one back, until the next event.
+   dot off the sidebar, or put a finished one back, until the next event. A
+   caller whose read was overtaken waits for the newest, since what it does
+   next, such as selecting a project it just added, reads S.projects.
 
    The stream is reopened from here too, since the sidebar follows the turns
    of every project it draws. */
 let projectsRead = 0;
+let newestProjectsRead;
 
-export async function refreshProjects() {
-  const read = ++projectsRead;
+export function refreshProjects() {
+  newestProjectsRead = readProjects(++projectsRead);
+  return newestProjectsRead;
+}
+
+async function readProjects(read) {
   const projects = await api("GET", "/api/projects");
-  if (read !== projectsRead) return;
+  if (read !== projectsRead) return newestProjectsRead;
   // A project that turns up while one project at a time is the rule arrives
   // folded: it is not the selected one, and nothing has opened it yet.
   if (S.foldOthers) {

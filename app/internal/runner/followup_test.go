@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -266,6 +267,153 @@ func TestOutageRetriesTheFollowUpItInterrupted(t *testing.T) {
 	}
 	if got, _ := st.GetSession(sess.ID); got.Status != store.StatusWaiting {
 		t.Fatalf("session status = %q", got.Status)
+	}
+}
+
+// sendTogether hands an open turn two prompts, then queues a later one.
+func sendTogether(t *testing.T, p *openProvider, r *Runner, sess *store.Session) {
+	t.Helper()
+	for _, prompt := range []string{"two", "three"} {
+		if _, err := r.Send(sess.ID, prompt); err != nil {
+			t.Fatal(err)
+		}
+		<-p.prompts
+	}
+	time.Sleep(2 * time.Millisecond) // the queue orders by millisecond
+	if _, err := r.Enqueue(sess.ID, "four"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// queueOrder is a session's queue as prompt:held, oldest first.
+func queueOrder(t *testing.T, st *store.Store, sessionID string) string {
+	t.Helper()
+	var order []string
+	for _, q := range waiting(t, st, sessionID) {
+		order = append(order, fmt.Sprintf("%s:%v", q.Prompt, q.RetryAt != 0))
+	}
+	return strings.Join(order, " ")
+}
+
+// Prompts written during a reply are answered together, so an outage there
+// interrupts them all. When nothing was done for them, each goes back to the
+// queue, for the same retry, in the order they were sent and ahead of what was
+// queued after them. A turn that produced nothing is erased when its own
+// prompt goes back too, and must not take the others with it.
+func TestOutageRequeuesEveryPromptAnsweredTogether(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply      string // to the turn's prompt, or to an old notification
+		own        bool   // the turn's prompt is answered with the others
+		queue, log string
+	}{
+		"prompt answered": {"Build started.", false, "two:true three:true four:false",
+			"user:build assistant:Build started. error:" + capacityFailure},
+		"prompt answered with nothing": {"", false, "two:true three:true four:false",
+			"user:build error:" + capacityFailure},
+		"with the turn's prompt": {"", true, "build:true two:true three:true four:false", ""},
+		"with it after a notification": {"Noted.", true, "build:true two:true three:true four:false",
+			"user:build assistant:Noted. error:" + capacityFailure},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newOpenProvider()
+			r, st, sess := setup(t, p)
+			if _, err := r.Send(sess.ID, "build"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.reply != "" {
+				p.events <- agent.Event{Type: agent.EventText, Text: tc.reply}
+			}
+			p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()}
+			waitFor(t, func() bool { return r.AcceptsPrompts(sess.ID) }, "the turn to take prompts")
+			sendTogether(t, p, r, sess)
+			if tc.own {
+				p.events <- agent.Event{Type: agent.EventPromptTaken}
+			}
+			p.events <- agent.Event{Type: agent.EventFollowUp}
+			p.events <- agent.Event{Type: agent.EventFollowUp}
+			p.events <- agent.Event{Type: agent.EventError, Text: capacityFailure}
+			close(p.events)
+			waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
+
+			if got := queueOrder(t, st, sess.ID); got != tc.queue {
+				t.Errorf("queue = %s, want %s", got, tc.queue)
+			}
+			retries := map[int64]bool{}
+			for _, q := range waiting(t, st, sess.ID) {
+				if q.RetryAt != 0 {
+					retries[q.RetryAt] = true
+				}
+			}
+			if len(retries) != 1 {
+				t.Errorf("retries = %v, want one", retries)
+			}
+			if got := strings.Join(roles(t, st, sess.ID), " "); got != tc.log {
+				t.Errorf("transcript = %s, want %s", got, tc.log)
+			}
+			if got, _ := st.GetSession(sess.ID); got.Status != store.StatusWaiting {
+				t.Errorf("session status = %q", got.Status)
+			}
+		})
+	}
+}
+
+// A prompt queued first and sent into the turn last goes back last: the order
+// they were sent in is kept, not the one they were written in.
+func TestOutageKeepsTheOrderPromptsWereSentIn(t *testing.T) {
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	openTurnOn(t, p, r, sess)
+	queued, err := r.Enqueue(sess.ID, "written first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond) // the queue orders by millisecond
+	if _, err := r.Send(sess.ID, "sent first"); err != nil {
+		t.Fatal(err)
+	}
+	if joined, err := r.ForceQueued(sess.ID, queued[0].ID, Refuse); err != nil || joined == nil {
+		t.Fatalf("joined %+v, err %v", joined, err)
+	}
+	p.events <- agent.Event{Type: agent.EventFollowUp}
+	p.events <- agent.Event{Type: agent.EventFollowUp}
+	p.events <- agent.Event{Type: agent.EventError, Text: capacityFailure}
+	close(p.events)
+	waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
+	if got := queueOrder(t, st, sess.ID); got != "sent first:true written first:true" {
+		t.Fatalf("queue = %s", got)
+	}
+}
+
+// Once the agent has worked on any of the prompts it answers together, none is
+// sent again: one "go on" picks the work up, ahead of what was queued later.
+func TestOutageAfterWorkOnPromptsAnsweredTogetherGoesOnOnce(t *testing.T) {
+	followUp := agent.Event{Type: agent.EventFollowUp}
+	work := agent.Event{Type: agent.EventToolUse, Tool: &agent.ToolEvent{ID: "t1", Name: "Bash", Input: "make"}}
+	for name, events := range map[string][]agent.Event{
+		"after both":    {followUp, followUp, work},
+		"between them":  {followUp, work, followUp},
+		"with a detour": {followUp, followUp, {Type: agent.EventText, Text: "On it."}, work},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newOpenProvider()
+			r, st, sess := setup(t, p)
+			openTurnOn(t, p, r, sess)
+			sendTogether(t, p, r, sess)
+			for _, ev := range events {
+				p.events <- ev
+			}
+			p.events <- agent.Event{Type: agent.EventError, Text: capacityFailure}
+			close(p.events)
+			waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
+			if got := queueOrder(t, st, sess.ID); got != "go on:true four:false" {
+				t.Errorf("queue = %s", got)
+			}
+			for _, prompt := range []string{"two", "three"} {
+				if m := lastUser(t, st, sess.ID, prompt); m.TurnID == 0 {
+					t.Errorf("%q left its turn: %+v", prompt, m)
+				}
+			}
+		})
 	}
 }
 
@@ -675,6 +823,58 @@ func TestFailedReplyInATurnThatGoesOn(t *testing.T) {
 	}
 }
 
+// Every prompt a failed reply was answering is left unprocessed, and an open
+// window hears of each.
+func TestFailedReplyLeavesEveryPromptItAnsweredUnprocessed(t *testing.T) {
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	events, cancel := r.Hub().Subscribe(sess.ID)
+	defer cancel()
+	if _, err := r.Send(sess.ID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	p.events <- agent.Event{Type: agent.EventText, Text: "Build started."}
+	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()}
+	waitFor(t, func() bool { return r.AcceptsPrompts(sess.ID) }, "the turn to take prompts")
+	for _, prompt := range []string{"two", "three"} {
+		if _, err := r.Send(sess.ID, prompt); err != nil {
+			t.Fatal(err)
+		}
+		<-p.prompts
+	}
+	p.events <- agent.Event{Type: agent.EventFollowUp}
+	p.events <- agent.Event{Type: agent.EventFollowUp}
+	p.events <- agent.Event{Type: agent.EventError, Text: "boom"}
+	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()} // tasks still run
+	p.events <- agent.Event{Type: agent.EventText, Text: "All good, build done."}
+	p.events <- agent.Event{Type: agent.EventDone}
+	close(p.events)
+
+	var told []string
+	for ev := range events {
+		if ev.Event.Type != agent.EventDone {
+			continue
+		}
+		if ev.Stats != nil {
+			break
+		}
+		if ev.Message != nil {
+			told = append(told, fmt.Sprintf("%s:%v:%v", ev.Message.Content, ev.Message.TurnID, ev.AcceptsPrompts))
+		}
+	}
+	if want := "[two:0:true three:0:true]"; fmt.Sprint(told) != want {
+		t.Errorf("done events carried %v, want %s", told, want)
+	}
+	for _, prompt := range []string{"two", "three"} {
+		if m := lastUser(t, st, sess.ID, prompt); m.TurnID != 0 {
+			t.Errorf("%q still reads as answered: %+v", prompt, m)
+		}
+	}
+	if queued, _ := st.ListQueuedMessages(sess.ID); len(queued) != 0 {
+		t.Errorf("queue = %+v", queued)
+	}
+}
+
 // The same holds for a reply to a background task's notification, with no
 // prompt of the user's in flight: the turn goes on and ends fine.
 func TestFailedNotificationReplyInATurnThatGoesOn(t *testing.T) {
@@ -737,4 +937,324 @@ func TestSendNowHandsOverTheRowAsItStands(t *testing.T) {
 	}
 	close(p.events)
 	waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
+}
+
+// A turn whose provider refuses a follow-up is not always a turn that is
+// ending. Claude Code closes its stdin at a reply that leaves no background
+// task running, and the CLI then keeps working all the same -- a task started
+// as that reply ended, or a late notification, wakes the agent again. The turn
+// runs on for as long as that work does, and every prompt written to it fails.
+// The user's prompt must survive that: it waits in the queue for the turn to
+// end. Observed on 2026-11-11, where it was dropped instead.
+func TestPromptRefusedByATurnThatGoesOnIsKept(t *testing.T) {
+	defer func(d time.Duration) { forceWait = d }(forceWait)
+	forceWait = 200 * time.Millisecond
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	if _, err := r.Send(sess.ID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()}
+	waitFor(t, func() bool { return r.AcceptsPrompts(sess.ID) }, "the turn to take prompts")
+
+	// Stdin is closed, but the turn goes on: its background work still runs.
+	p.refuse.Store(true)
+	defer close(p.events)
+
+	done := make(chan error, 1)
+	go func() { _, err := r.Send(sess.ID, "status?"); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Logf("Send reported %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Send is still waiting on a turn that is not ending")
+	}
+	if !r.Running(sess.ID) {
+		t.Fatal("the turn ended; this test is about one that does not")
+	}
+	// The prompt is somewhere the user can still see it: waiting in the
+	// queue, or stored in the transcript as one the agent never processed.
+	queued, err := st.ListQueuedMessages(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range queued {
+		if q.Prompt == "status?" {
+			return
+		}
+	}
+	for _, m := range mustMessages(t, st, sess.ID) {
+		if m.Content == "status?" {
+			return
+		}
+	}
+	t.Fatalf("the prompt was dropped: queue=%d, messages=%q", len(queued), roles(t, st, sess.ID))
+}
+
+// A prompt sent after one the turn refused is kept like it, not refused as
+// busy: the turn's input is closed for both.
+func TestPromptAfterARefusedOneIsKeptToo(t *testing.T) {
+	defer func(d time.Duration) { forceWait = d }(forceWait)
+	forceWait = 50 * time.Millisecond
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	if _, err := r.Send(sess.ID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()}
+	waitFor(t, func() bool { return r.AcceptsPrompts(sess.ID) }, "the turn to take prompts")
+	p.refuse.Store(true)
+	defer close(p.events)
+	for _, prompt := range []string{"A", "B"} {
+		if _, err := r.Send(sess.ID, prompt); !errors.Is(err, ErrPromptKept) {
+			t.Fatalf("Send %s = %v, want ErrPromptKept", prompt, err)
+		}
+	}
+	queued, err := st.ListQueuedMessages(sess.ID)
+	if err != nil || len(queued) != 2 || queued[0].Prompt != "A" || queued[1].Prompt != "B" {
+		t.Fatalf("queue = %+v, err %v; want A then B", queued, err)
+	}
+}
+
+// A prompt kept by keepRefused must not wait behind the project's ordering:
+// it already missed the turn it was meant for once, and a paused queue or
+// another busy session in the project could otherwise hold it indefinitely.
+// It runs as soon as its own turn ends, the same way a forced prompt does.
+func TestKeptPromptRunsWhenItsTurnEndsEvenWithTheQueuePaused(t *testing.T) {
+	defer func(d time.Duration) { forceWait = d }(forceWait)
+	forceWait = 200 * time.Millisecond
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	if _, err := r.Send(sess.ID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()}
+	waitFor(t, func() bool { return r.AcceptsPrompts(sess.ID) }, "the turn to take prompts")
+
+	// Nothing should be able to dispatch this prompt through the ordinary
+	// queue: it is paused, so only the forced path can run it.
+	if err := r.SetProjectQueuePaused(sess.ProjectID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stdin is closed, but the turn goes on: its background work still runs.
+	p.refuse.Store(true)
+
+	done := make(chan error, 1)
+	go func() { _, err := r.Send(sess.ID, "status?"); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrPromptKept) {
+			t.Fatalf("Send returned %v, want ErrPromptKept", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Send is still waiting on a turn that is not ending")
+	}
+	if !r.Running(sess.ID) {
+		t.Fatal("the turn ended; this test is about one that does not")
+	}
+	queued, err := st.ListQueuedMessages(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queued) != 1 || queued[0].Prompt != "status?" {
+		t.Fatalf("queued = %+v, want the kept prompt alone", queued)
+	}
+
+	// The turn ends; the kept prompt must run despite the paused queue.
+	close(p.events)
+	waitFor(t, func() bool {
+		for _, m := range mustMessages(t, st, sess.ID) {
+			if m.Content == "status?" && m.TurnID != 0 {
+				return true
+			}
+		}
+		return false
+	}, "the kept prompt to run once the turn ended")
+
+	waitFor(t, func() bool {
+		q, _ := st.ListQueuedMessages(sess.ID)
+		return len(q) == 0
+	}, "the kept prompt's row to go")
+}
+
+// keepOne leaves prompt waiting as the session's forced prompt, behind a turn
+// that refuses prompts and goes on.
+func keepOne(t *testing.T, p *openProvider, r *Runner, sessionID, prompt string) {
+	t.Helper()
+	defer func(d time.Duration) { forceWait = d }(forceWait)
+	forceWait = 50 * time.Millisecond
+	if _, err := r.Send(sessionID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	// The last reply closed stdin, but the CLI goes on.
+	p.events <- agent.Event{Type: agent.EventDone}
+	p.events <- agent.Event{Type: agent.EventText, Text: "more"}
+	p.events <- agent.Event{Type: agent.EventText, Text: " work"}
+	if _, err := r.Send(sessionID, prompt); !errors.Is(err, ErrPromptKept) {
+		t.Fatalf("Send = %v, want ErrPromptKept", err)
+	}
+}
+
+// A prompt kept first runs first: one sent while the turn winds down must not
+// start ahead of it.
+func TestKeptPromptRunsBeforeALaterOne(t *testing.T) {
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	keepOne(t, p, r, sess.ID, "A")
+	if err := r.SetProjectQueuePaused(sess.ProjectID, true); err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan error, 1)
+	go func() { _, err := r.Send(sess.ID, "B"); sent <- err }()
+	time.Sleep(50 * time.Millisecond) // B waits for the turn to end
+	// A needs this lock to start, so without the fix B always wins.
+	lock := r.dispatchLock(sess.ProjectID)
+	lock.Lock()
+	close(p.events)
+	time.Sleep(200 * time.Millisecond)
+	lock.Unlock()
+	if err := <-sent; err != nil && !errors.Is(err, ErrPromptKept) {
+		t.Fatal(err)
+	}
+	ran := func() (out []string) {
+		for _, m := range mustMessages(t, st, sess.ID) {
+			if m.Role == store.RoleUser && m.TurnID != 0 {
+				out = append(out, m.Content)
+			}
+		}
+		return
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(ran()) < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := ran(); len(got) != 3 || got[1] != "A" || got[2] != "B" {
+		t.Fatalf("ran %q, want build, A, B", got)
+	}
+}
+
+// gatedProvider's later turns last until the test ends each one.
+type gatedProvider struct {
+	*openProvider
+	end chan struct{}
+}
+
+func (p *gatedProvider) Run(ctx context.Context, req agent.TurnRequest) (<-chan agent.Event, error) {
+	if p.runs.Load() == 0 {
+		return p.openProvider.Run(ctx, req)
+	}
+	out := make(chan agent.Event, 1)
+	go func() {
+		defer close(out)
+		<-p.end
+		out <- agent.Event{Type: agent.EventDone}
+	}()
+	return out, nil
+}
+
+// Nor may the later prompt leave it behind in a paused queue, where nothing
+// would run it.
+func TestKeptPromptIsNotStranded(t *testing.T) {
+	p := newOpenProvider()
+	g := &gatedProvider{p, make(chan struct{})}
+	r, st, sess := setup(t, g)
+	keepOne(t, p, r, sess.ID, "A")
+	if err := r.SetProjectQueuePaused(sess.ProjectID, true); err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan struct{})
+	go func() { r.Send(sess.ID, "B"); close(sent) }()
+	time.Sleep(30 * time.Millisecond)
+	lock := r.dispatchLock(sess.ProjectID)
+	lock.Lock()
+	close(p.events)
+	time.Sleep(60 * time.Millisecond)
+	lock.Unlock()
+	<-sent
+	time.Sleep(60 * time.Millisecond)
+	for i := 0; i < 2; i++ {
+		select {
+		case g.end <- struct{}{}:
+		case <-time.After(300 * time.Millisecond):
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	var order []string
+	for _, m := range mustMessages(t, st, sess.ID) {
+		if m.Role == store.RoleUser && m.TurnID != 0 {
+			order = append(order, m.Content)
+		}
+	}
+	q, _ := st.ListQueuedMessages(sess.ID)
+	if len(order) != 3 || order[1] != "A" || order[2] != "B" || len(q) != 0 {
+		t.Fatalf("ran %q with %d left in the queue, want build, A, B and 0", order, len(q))
+	}
+}
+
+// send holds the transfer lock while it keeps a prompt. Waiting for the
+// dispatch lock there can deadlock with a project move.
+func TestKeepingAPromptDoesNotWaitForTheDispatchLock(t *testing.T) {
+	p := newOpenProvider()
+	r, _, sess := setup(t, p)
+	keepOne(t, p, r, sess.ID, "A")
+	defer close(p.events)
+	defer func(d time.Duration) { forceWait = d }(forceWait)
+	forceWait = 50 * time.Millisecond
+	lock := r.dispatchLock(sess.ProjectID)
+	lock.Lock()
+	defer lock.Unlock()
+	sent := make(chan error, 1)
+	go func() { _, err := r.Send(sess.ID, "B"); sent <- err }()
+	select {
+	case err := <-sent:
+		if !errors.Is(err, ErrPromptKept) {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Send holds the transfer lock while it waits for the dispatch lock")
+	}
+}
+
+// A resumed turn answers old notifications first. What those replies did, and
+// the tokens they cost, is not work on the turn's own prompt: an outage right
+// after the agent starts on it puts the prompt back as it was. The turn stays,
+// for what the replies did. Work on the prompt itself makes it "go on".
+func TestOutageAfterANotificationReplyRequeuesThePrompt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		text   string
+		tokens int64 // the turn's total when the failed reply ends
+		want   string
+	}{
+		"nothing done": {"", 10, "build:true"},
+		"prose":        {"Building.", 10, "go on:true"},
+		"tokens only":  {"", 15, "go on:true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newOpenProvider()
+			r, st, sess := setup(t, p)
+			if _, err := r.Send(sess.ID, "build"); err != nil {
+				t.Fatal(err)
+			}
+			p.events <- agent.Event{Type: agent.EventText, Text: "noted"}
+			p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp(), Usage: &agent.Usage{OutputTokens: 10}}
+			p.events <- agent.Event{Type: agent.EventPromptTaken}
+			if tc.text != "" {
+				p.events <- agent.Event{Type: agent.EventText, Text: tc.text}
+			}
+			p.events <- agent.Event{Type: agent.EventError, Text: "API Error: 529 overloaded"}
+			p.events <- agent.Event{Type: agent.EventDone, Usage: &agent.Usage{OutputTokens: tc.tokens}}
+			close(p.events)
+			waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
+			got, _ := st.GetSession(sess.ID)
+			if queue := queueOrder(t, st, sess.ID); queue != tc.want || got.Status != store.StatusWaiting {
+				t.Fatalf("queue %s, status %s; want %s", queue, got.Status, tc.want)
+			}
+			if log := roles(t, st, sess.ID); len(log) < 2 || log[1] != "assistant:noted" {
+				t.Fatalf("transcript = %q", log)
+			}
+		})
+	}
 }

@@ -14,6 +14,22 @@ export function upsertBackgroundMessage(messages, message) {
   messages.push(message);
 }
 
+/* addLiveRow adds a row the stream brought. A subagent works while the main
+   agent writes, so its row goes above the reply still streaming, where the
+   server stores it, and the reply goes on as one bubble. Any other row ends
+   that reply and goes below it. */
+export function addLiveRow(messages, message, subagent) {
+  const last = messages.at(-1);
+  if (last?.streaming) {
+    if (subagent) {
+      messages.splice(-1, 0, message);
+      return;
+    }
+    last.streaming = false;
+  }
+  messages.push(message);
+}
+
 /* taskSeconds is how long a task has run: until it ended, or until now. */
 export function taskSeconds(task, now) {
   return Math.max(0, Math.floor(((task.ended_at || now) - task.started_at) / 1000));

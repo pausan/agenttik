@@ -27,7 +27,9 @@ A reply that ends with background tasks still running leaves the turn open
 
 - Its done event carries an `agent.FollowUp`. The runner keeps it until the
   turn ends, and `GET /api/sessions/:id` reports `accepts_prompts`; so does
-  the stream on that done event.
+  the stream on that done event. A provider whose input has already closed
+  carries none, however much is still running: a turn that cannot be written
+  to must not invite prompts.
 - Send hands the prompt to the turn instead of refusing it, and answers with
   the running turn. Send now on a queued prompt does the same instead of
   cancelling the turn (Force send), and answers `joined` with the stored
@@ -59,6 +61,27 @@ A reply that ends with background tasks still running leaves the turn open
   dialog is open, the answer has no turn to join or stop: Send starts a turn
   on the task's choice, and Send now on the prompt's saved one, which is the
   model each was meant for.
+- A provider that refuses the prompt is normally a turn winding down, so the
+  prompt waits out `forceWait` for it and starts the next turn. A turn whose
+  input has closed can run on for as long as its background work does, though,
+  and then nothing is ever written to it again. Rather than report the session
+  busy and drop the prompt, or any sent after it before the turn ends, the
+  runner leaves it waiting and answers `ErrPromptKept`: a prompt typed into the session goes to the queue, a queued
+  row stays in the queue, and a stored unprocessed prompt stays in the
+  transcript. `POST /api/sessions/:id/messages` then answers 202 with the
+  queue, as the queue endpoint does, and the window shows the prompt there
+  instead of as a sent one; the other senders answer 409. A prompt typed into
+  the session, newly queued this way, runs as soon as the turn ends, as
+  ForceQueued's prompt does, rather than waiting for the project's queue to
+  reach it: a paused queue or another session busy in the project must not
+  hold a prompt its own turn already refused. Prompts still waiting out
+  `forceWait` are told the turn ended only once the forced prompt has started,
+  so a later prompt never runs ahead of it; it is kept behind it instead. It
+  falls back to that ordering
+  only when the session already has a forced prompt pending. A prompt that was
+  already queued, or already stored unprocessed, needs no such push: it is
+  already waiting as itself, for Send, Enqueue or the project's queue to reach
+  it as usual.
 - An accepted prompt is stored before the provider is handed it, as a user
   message without a turn: if the agent is replying, the CLI holds it until
   that reply ends, and only the store would otherwise remember it.
@@ -79,10 +102,12 @@ A reply that ends with background tasks still running leaves the turn open
   itself, it goes back to the queue behind the retry instead.
 - A reply that fails while background tasks keep the turn open does not fail
   the turn ([045](045-provider-outage-retry.md)). Its error row stays. After a
-  provider outage the turn is told to "go on" once the provider is back;
-  after any other failure a follow-up it interrupted leaves the turn where it
-  stands, unprocessed, for Send or Enqueue. The done event that keeps the turn
-  open carries it as `message`, and the browser updates it in place.
+  provider outage the turn is told to "go on" once the provider is back; after
+  any other failure the follow-ups it interrupted leave the turn where they
+  stand, unprocessed, for Send or Enqueue. The done event that keeps the turn
+  open carries one as `message`, and the browser updates it in place. When the
+  reply was answering several, a done event of its own goes out first for each
+  of the others.
 - A prompt of yours without a turn says so above its bubble: "Waiting for the
   agent" while the running turn holds it, "Not processed" once nothing will
   take it. That includes queued prompts Stop moved into the transcript
@@ -112,9 +137,17 @@ A reply that ends with background tasks still running leaves the turn open
   once.
 - The prompt bar's Send stays enabled, and the progress line says how many
   tasks are running, and whether the agent is replying or waiting. A
-  background subagent keeps calling tools while the agent waits; those calls
-  are marked `subagent` and do not count as the agent replying. Stop still
-  kills the CLI and its tasks.
+  background subagent keeps calling tools and asking for approvals while the
+  agent waits or writes; the CLI interleaves those lines with the main
+  agent's reply. Its tool calls (`parent_tool_use_id` set) and requests
+  (`agent_id` set on `can_use_tool`) are marked `subagent`. They do not count
+  as the agent replying and do not end the reply being written: the runner
+  stores their rows as they come and the reply as one message when it ends,
+  so they sit above it, and the browser draws them above the streaming
+  bubble, which goes on growing. A resolved request's row goes there too.
+  Live and reloaded transcripts read the same. A new background task still
+  ends the reply, since its first report does not say who started it. Stop
+  still kills the CLI and its tasks.
 - Task rows, in the sidebar and on the project page's Tasks tab, show a
   layers icon and the number of tasks still running; the tooltip adds "you can
   keep writing" while the turn takes prompts. The project listing and
@@ -126,7 +159,7 @@ A reply that ends with background tasks still running leaves the turn open
 
 The task prompt tells the agent the user can write meanwhile, so it ends its
 reply instead of waiting idly. If the provider turns out to be away, the task
-goes on by itself later, without repeating a prompt already worked on
+goes on by itself later, without repeating prompts already worked on
 ([045](045-provider-outage-retry.md)).
 
 ## Event

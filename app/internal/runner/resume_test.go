@@ -196,6 +196,102 @@ func TestOpenTurnIsToldToGoOn(t *testing.T) {
 	}
 }
 
+// Prompts answered together when an outage fails their reply stay in a turn
+// that stays open: one "go on" picks them all up. When it fails again beside a
+// prompt of the user's, only the "go on" leaves the transcript.
+func TestOpenTurnGoesOnForPromptsAnsweredTogether(t *testing.T) {
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	openTurnOn(t, p, r, sess)
+	send := func(prompt string) {
+		t.Helper()
+		if _, err := r.Send(sess.ID, prompt); err != nil {
+			t.Fatal(err)
+		}
+		<-p.prompts
+	}
+	send("two")
+	send("three")
+	p.events <- agent.Event{Type: agent.EventFollowUp}
+	p.events <- agent.Event{Type: agent.EventFollowUp}
+	first := failReply(t, p, st, sess, "connection refused")
+	if first.Prompt != store.ResumePrompt || first.RetryCount != 1 {
+		t.Fatalf("held = %+v", first)
+	}
+
+	expire(t, st, first)
+	r.retryDue(sess.ProjectID)
+	<-p.prompts
+	send("four")
+	p.events <- agent.Event{Type: agent.EventFollowUp}
+	p.events <- agent.Event{Type: agent.EventFollowUp}
+	second := failReply(t, p, st, sess, "connection reset")
+	if second.Prompt != store.ResumePrompt || second.RetryCount != 2 {
+		t.Fatalf("held again = %+v", second)
+	}
+	want := "user:build assistant:Build started. user:two user:three error:connection refused user:four error:connection reset"
+	if got := strings.Join(roles(t, st, sess.ID), " "); got != want {
+		t.Fatalf("transcript = %s\nwant %s", got, want)
+	}
+	for _, m := range mustMessages(t, st, sess.ID) {
+		if m.TurnID == 0 {
+			t.Errorf("left unprocessed: %+v", m)
+		}
+	}
+	close(p.events)
+	waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
+}
+
+// A "go on" the open turn refuses, its input just closed, stays in the queue
+// and starts the next turn, once.
+func TestRefusedResumeStartsTheNextTurn(t *testing.T) {
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	openTurnOn(t, p, r, sess)
+	held := failReply(t, p, st, sess, "connection refused")
+	p.refuse.Store(true)
+	if _, joined, ending, err := r.followUp(held, 0, false); joined != nil || ending == nil || err != nil {
+		t.Fatalf("joined %+v, ending %v, err %v", joined, ending, err)
+	}
+	p.events <- agent.Event{Type: agent.EventError, Text: "exit status 1"}
+	close(p.events)
+	waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
+	if queued := waiting(t, st, sess.ID); len(queued) != 1 || queued[0].ID != held.ID {
+		t.Fatalf("queue = %+v", queued)
+	}
+	expire(t, st, held)
+	r.retryDue(sess.ProjectID)
+	waitFor(t, func() bool {
+		return p.runs.Load() == 2 && !r.Running(sess.ID) && len(waiting(t, st, sess.ID)) == 0
+	}, "the task to go on")
+	want := "user:build assistant:Build started. error:connection refused user:go on"
+	if got := strings.Join(roles(t, st, sess.ID), " "); got != want {
+		t.Fatalf("transcript = %s\nwant %s", got, want)
+	}
+}
+
+// Refusing a prompt is not the turn's last reply being out: an outage after it
+// still leaves work to go on with.
+func TestOutageAfterARefusedPromptGoesOn(t *testing.T) {
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	openTurnOn(t, p, r, sess)
+	queued, err := r.Enqueue(sess.ID, "later")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.refuse.Store(true)
+	if _, joined, ending, err := r.followUp(queued[0], 0, false); joined != nil || ending == nil || err != nil {
+		t.Fatalf("joined %+v, ending %v, err %v", joined, ending, err)
+	}
+	p.events <- agent.Event{Type: agent.EventError, Text: "connection refused"}
+	close(p.events)
+	waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
+	if queue := queueOrder(t, st, sess.ID); queue != "go on:true later:false" {
+		t.Fatalf("queue = %s", queue)
+	}
+}
+
 // A turn that ends before the provider is back leaves the task waiting, and
 // the exit code of its CLI does not change that.
 func TestOpenTurnEndingLeavesTheTaskWaiting(t *testing.T) {

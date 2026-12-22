@@ -78,6 +78,8 @@ type controlRequest struct {
 	DisplayName string          `json:"display_name"`
 	Description string          `json:"description"`
 	Input       json.RawMessage `json:"input"`
+	// AgentID names the subagent that asks. Empty means the main agent.
+	AgentID string `json:"agent_id"`
 }
 
 // controlResponse is the host's answer to a control_request, written to stdin.

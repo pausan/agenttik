@@ -115,7 +115,8 @@ and the database, which is what the desktop shell's close button used to do.
   than run beside it ([012](012-task-queue.md)).
 - Any number of tasks run concurrently, including several in one project.
 - The hub fans events out to SSE subscribers with buffered per-subscriber
-  channels. A slow browser gets dropped, never blocks the turn.
+  channels. A slow browser gets dropped, never blocks the turn; it repairs
+  what it missed by position on reconnect ([004](004-ui.md#live-updates)).
 - One subscriber channel may be registered under many topics, which is how a UI
   with a dozen tabs open watches them all over one connection. A browser holds
   only a handful of connections to one origin, so a stream per tab would stall

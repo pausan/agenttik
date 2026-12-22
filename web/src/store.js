@@ -16,7 +16,8 @@ import { projectQueueAction } from "./project-queue.js";
 import { DEFAULT_SCHEDULE, scheduleRecurrence } from "./schedules.js";
 import { createTaskSounds, TASK_SOUNDS_KEY } from "./task-sounds.js";
 import { trackTaskAttention, reconcileTaskCompletions, syncTaskAttention } from "./task-attention.js";
-import { choiceOf, otherChoice, takeFollowUp, upsertBackgroundMessage, wakesAgent } from "./background-tasks.js";
+import { choiceOf, otherChoice, takeFollowUp, wakesAgent } from "./background-tasks.js";
+import { coversRead, drawLive, endLive as endLiveRow, missesProse, replaceTranscript } from "./live-prose.js";
 import { recordError } from "./diagnostics.js";
 import { writeClipboard } from "./clipboard.js";
 import { api, apiURL, storage, clientStorage, diagnosticStorage, instanceKey, isRemoteConnection, setFlatScope } from "./api";
@@ -3637,17 +3638,14 @@ function onEvent(msg) {
   // so it arrives twice; keyed by id, the repeat changes nothing.
   if (msg.event?.type === "approval") {
     const tab = sessionTarget(msg.session_id);
-    if (tab) endLive(tab);
+    if (tab?.detail) drawStreamed(tab, msg);
     addApproval(msg.session_id, { ...msg.event.approval, turn_id: msg.turn_id });
     return;
   }
   if (msg.event?.type === "approval_resolved") {
     removeApproval(msg.session_id, msg.event.approval?.id);
     const tab = sessionTarget(msg.session_id);
-    if (tab && msg.message && !tab.detail.messages.some((m) => m.id === msg.message.id)) {
-      endLive(tab);
-      tab.detail.messages.push(msg.message);
-    }
+    if (tab?.detail) drawStreamed(tab, msg);
     return;
   }
   // A turn that waits on background tasks ends one reply after another; only
@@ -3693,6 +3691,7 @@ function onSessionEvent(tab, msg) {
   // Between replies of a turn that waits on background tasks, until the agent
   // starts on something again.
   if (wakesAgent(ev)) tab.detail.waiting = false;
+  drawStreamed(tab, msg);
   switch (ev.type) {
     case "started":
       // A prompt sent again unprocessed comes as stored: the row moves
@@ -3708,23 +3707,12 @@ function onSessionEvent(tab, msg) {
       tab.detail.pending_follow_ups = [];
       break;
     case "follow_up":
-      if (msg.message) takeFollowUp(tab.detail.messages, msg.message, msg.replaces);
       tab.detail.pending_follow_ups = (tab.detail.pending_follow_ups || [])
         .filter((id) => id !== msg.replaces && id !== msg.message?.id);
       // The agent can start on a prompt before Send now's answer arrives,
       // and that answer must not add it back as still waiting.
       tab.takenFollowUps ??= new Set();
       for (const id of [msg.replaces, msg.message?.id]) if (id) tab.takenFollowUps.add(id);
-      break;
-    case "text":
-      appendLive(tab, "assistant", ev.text);
-      break;
-    case "thinking":
-      appendLive(tab, "thinking", ev.text);
-      break;
-    case "tool_use":
-      endLive(tab);
-      if (ev.tool) push(tab, "tool", `${ev.tool.name} ${ev.tool.input || ""}`);
       break;
     case "usage":
       // Codex also sends cumulative totals for the active turn. Keep them
@@ -3748,18 +3736,7 @@ function onSessionEvent(tab, msg) {
         ];
       }
       break;
-    case "error":
-      endLive(tab);
-      push(tab, "error", ev.text);
-      break;
-    case "background":
-      if (msg.message) upsertBackgroundMessage(tab.detail.messages, msg.message);
-      break;
     case "done":
-      endLive(tab);
-      // A reply that failed while the turn goes on leaves the follow-up it
-      // interrupted unprocessed, in place (specs/083-background-tasks.md).
-      if (msg.message) takeFollowUp(tab.detail.messages, msg.message);
       // A reply that leaves the turn open lets the prompt bar send into it.
       tab.detail.accepts_prompts = tab.detail.waiting = !msg.stats && !!msg.accepts_prompts;
       if (msg.stats) {
@@ -3789,21 +3766,17 @@ function push(tab, role, content) {
   return message;
 }
 
-/* appendLive grows one message as deltas arrive instead of adding a bubble
-   per token. */
-function appendLive(tab, role, text) {
-  const last = tab.detail.messages.at(-1);
-  if (last && last.streaming && last.role === role) {
-    last.content += text;
-    return;
-  }
-  endLive(tab);
-  tab.detail.messages.push({ role, content: text, created_at: Date.now(), streaming: true });
+/* drawStreamed draws an event as it arrives, a read out or not, and keeps it
+   for that read to draw again if it replaces the transcript. A delta past a
+   hole -- the stream was dropped or replaced meanwhile -- needs a read. */
+function drawStreamed(tab, msg) {
+  const drawn = drawLive(tab.detail, msg);
+  if (!drawn && !tab.streamed) syncMessages(tab, true);
+  tab.streamed?.push(msg);
 }
 
 function endLive(tab) {
-  const last = tab.detail.messages.at(-1);
-  if (last && last.streaming) last.streaming = false;
+  endLiveRow(tab.detail.messages);
 }
 
 /* takeQueued drops the waiting prompt a turn has just claimed, so its text
@@ -3837,10 +3810,13 @@ function startLocal(tab, prompt, turn) {
 
 /* syncMessages replaces a tab's transcript with the stored one. Streamed
    messages are built locally and carry no ids; the stored rows do, which is
-   what makes a prompt editable. */
+   what makes a prompt editable. A running turn's reply comes as far as it has
+   streamed, so a read also repairs prose the stream lost. */
 async function syncMessages(tab, preserveLive = false) {
   const read = (tab.messagesRead || 0) + 1;
   tab.messagesRead = read;
+  tab.streamed ??= [];
+  let missing = false;
   const lastTurn = tab.detail.turns.at(-1)?.id;
   try {
     const detail = await api("GET", "/api/sessions/" + tab.sessionID);
@@ -3849,12 +3825,13 @@ async function syncMessages(tab, preserveLive = false) {
     tab.detail.queued = detail.queued;
     tab.detail.threads = detail.threads;
     tab.detail.origin = detail.origin;
-    // Queue edits can arrive while an assistant reply is still streaming
-    // and not yet persisted. Preserve it only if the same turn is still
-    // running remotely; a reconnect may have missed its start or completion.
-    // Between replies everything is stored, so there is nothing to preserve.
+    // Queue edits can arrive while an assistant reply is still streaming,
+    // with thinking the store never holds. Keep the local copy only while the
+    // same turn runs remotely and it has all the prose the read has; a
+    // reconnect may have missed a start, a completion or part of the reply.
+    // Between replies everything is stored, and rows may have been removed.
     const keepLive = preserveLive && tab.detail.running && detail.running && !tab.detail.waiting &&
-      lastTurn === detail.turns.at(-1)?.id;
+      lastTurn === detail.turns.at(-1)?.id && coversRead(tab.detail.prose, detail.prose);
     tab.detail.session.queue_count = detail.session.queue_count;
     // A turn that ended on a provider being away leaves its prompt queued and
     // the task waiting, so the status comes back with the queue that explains
@@ -3866,8 +3843,9 @@ async function syncMessages(tab, preserveLive = false) {
     }
     tab.detail.pending_follow_ups = detail.pending_follow_ups || [];
     tab.detail.running_choice = detail.running_choice || null;
+    if (!keepLive) replaceTranscript(tab.detail, detail, tab.streamed);
+    missing = missesProse(tab.detail.prose, tab.streamed);
     if (keepLive) return;
-    tab.detail.messages = detail.messages;
     tab.detail.turns = detail.turns;
     tab.detail.outputs = detail.outputs;
     if (!detail.running) {
@@ -3876,6 +3854,13 @@ async function syncMessages(tab, preserveLive = false) {
     }
   } catch {
     /* the transcript on screen is still the one the stream produced */
+  } finally {
+    // An older read leaves this to the latest one.
+    if (read === tab.messagesRead) {
+      tab.streamed = null;
+      // The hole came after this read was answered.
+      if (missing) syncMessages(tab, true);
+    }
   }
 }
 
@@ -4004,6 +3989,21 @@ export async function send(prompt, onMismatch = "") {
 
   try {
     const turn = await api("POST", `/api/sessions/${tab.sessionID}/messages`, { prompt, on_mismatch: onMismatch });
+    // The running turn would not take it and did not end for it either, so it
+    // is waiting in the queue instead of being lost (specs/083). The answer is
+    // the queue, not a turn: show the prompt where it actually is.
+    if (turn?.queued) {
+      const at = tab.detail.messages.indexOf(echo);
+      if (at >= 0) tab.detail.messages.splice(at, 1);
+      tab.detail.queued = turn.queued;
+      tab.detail.session.queue_count = turn.queue_count;
+      tab.detail.session.done_at = 0;
+      tab.detail.running = wasRunning;
+      refreshSessions();
+      refreshProjects();
+      reloadProjects();
+      return;
+    }
     // Answered with the turn already running: the prompt joined it, and
     // waits there until the agent starts on it (specs/083).
     if (wasRunning && tab.detail.turns.some((t) => t.id === turn.id)) {

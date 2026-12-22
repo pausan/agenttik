@@ -55,29 +55,39 @@ it to the place in the queue it left rather than behind whatever was queued
 while it ran. Queue order is `created_at`, with retries first within the same
 millisecond so reinsertion cannot move one behind a follow-up. The waiting
 timer keeps counting from that moment too: the wait the user is being told
-about started when they sent the prompt, not when the retry was booked.
+about started when they sent the prompt, not when the retry was booked. When
+prompts go back together, one accepted later than a prompt sent after it takes
+that prompt's time, so they run in the order they were sent.
 
 ## What continues the task
 
 A turn that waits on background tasks answers several inputs: its own prompt,
 the follow-ups it takes ([083](083-background-tasks.md)), and the tasks'
-notifications. The runner tracks the one being answered and whether the agent
-has done anything for it since.
+notifications. The runner tracks what is being answered and whether the agent
+has done anything for it since. That can be several inputs: prompts written
+during a reply are answered together.
 
-- **The failure ends the turn.** An input nothing was done for goes back as it
-  was; a follow-up leaves the transcript in the same transaction. Otherwise "go
-  on" is queued, also when the agent was answering a notification. Follow-ups
+- **The failure ends the turn.** Inputs nothing was done for go back as they
+  were, for the same retry, in the order they were sent; a follow-up leaves the
+  transcript in the same transaction. Otherwise "go on" is queued, once for all
+  the agent was answering, also when that was a notification. Follow-ups
   accepted and not started on wait behind it. An error that comes after the
   turn's last reply is out leaves nothing to go on with, and is reported.
 - **The turn stays open**, because background tasks still run. "Go on" is
   queued straight away. When it is due, the open turn gets it as a follow-up;
-  if the turn has ended by then, it starts the next one. A later reply that
-  works removes it, since the agent is going again. An attempt that got nowhere
-  leaves the transcript with its error row. A follow-up the outage interrupted
-  stays in the turn: the CLI has it in its conversation.
+  if the turn has ended by then, or refuses it, it starts the next one. A later
+  reply that works removes it, since the agent is going again. An attempt that
+  got nowhere leaves the transcript, and so does its error row unless a prompt
+  of the user's failed with it. Follow-ups the outage interrupted stay in the
+  turn: the CLI has them in its conversation.
 - **Any other failure** in a turn that stays open is the reply's: its error row
-  stays, a follow-up it interrupted is left unprocessed for the user to send
-  again, and a waiting "go on" is removed.
+  stays, the follow-ups it interrupted are left unprocessed for the user to
+  send again, and a waiting "go on" is removed.
+
+A resumed conversation can answer an earlier process's notifications before
+the turn's own prompt. `prompt_taken` says when it gets to it, and work done
+until then is not work for the prompt: the prompt still goes back as it was,
+and the turn is kept for what those replies did.
 
 "Go on" runs on the model, subscription and effort of the turn it continues,
 ahead of the prompts queued meanwhile. A task holds one at most. It is dropped

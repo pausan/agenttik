@@ -22,7 +22,11 @@ import (
 )
 
 var (
-	ErrBusy            = errors.New("session already has a turn running")
+	ErrBusy = errors.New("session already has a turn running")
+	// ErrPromptKept says a running turn would not take a prompt and did not
+	// end for it either, so the prompt is left waiting -- in the queue, or
+	// where it already was -- rather than lost. See send and keepRefused.
+	ErrPromptKept      = errors.New("the running turn did not take this prompt; it is still waiting")
 	ErrNotRunning      = errors.New("session has no running turn")
 	ErrForcePending    = errors.New("session already has a forced prompt pending")
 	ErrUnknownProvider = errors.New("unknown provider")
@@ -71,6 +75,13 @@ type Event struct {
 	AcceptsPrompts bool `json:"accepts_prompts,omitempty"`
 	// BackgroundTasks is set on session_background: how many tasks still run.
 	BackgroundTasks int `json:"background_tasks,omitempty"`
+	// End is set on text, done and approval events: where the turn's streamed
+	// prose ends after the event, in UTF-16 units. A window that finds a delta
+	// starting past what it holds has missed some, and reads the session.
+	End int `json:"end,omitempty"`
+	// RowID is set on tool_use and error events: the stored row's id, so a
+	// window can tell whether a session read already holds it.
+	RowID int64 `json:"row_id,omitempty"`
 }
 
 // activeTurn is a turn in flight. It carries the project so scanning for
@@ -92,8 +103,9 @@ type openTurn struct {
 	turn store.Turn
 	// followUp is set while the turn takes prompts.
 	followUp *agent.FollowUp
-	// closing is set once its last reply is out: the turn is ending by
-	// itself, so a prompt waits for it rather than being refused as busy.
+	// closing is set once its last reply is out, or once it refused a prompt:
+	// the turn is ending by itself, so a prompt waits for it rather than being
+	// refused as busy.
 	closing bool
 	// pending are the stored messages of prompts handed over and not yet
 	// taken, oldest first. Each is stored when accepted, without a turn, and
@@ -101,6 +113,44 @@ type openTurn struct {
 	// waiting behind.
 	pending  []int64
 	released chan struct{} // closed once the turn has ended
+
+	prose liveProse
+}
+
+// liveProse is the reply a turn has streamed and not stored yet. The turn's
+// loop writes it and a session read takes it, together with the stored
+// messages and under the same lock, so a read finds the reply in one or the
+// other, never in both or neither.
+type liveProse struct {
+	mu   sync.Mutex
+	text strings.Builder
+	// end is how much prose the turn has streamed, stored or not, in UTF-16
+	// units: the length a browser gives the same string.
+	end int
+}
+
+// add appends a delta and returns where the turn's prose now ends.
+func (p *liveProse) add(delta string) int {
+	n := 0
+	for _, c := range delta {
+		n++
+		if c >= 0x10000 {
+			n++ // a surrogate pair in UTF-16
+		}
+	}
+	p.mu.Lock()
+	p.text.WriteString(delta)
+	p.end += n
+	end := p.end
+	p.mu.Unlock()
+	return end
+}
+
+// Prose is where a running turn's streamed prose ends, so a window can tell
+// which text deltas a session read already holds.
+type Prose struct {
+	TurnID int64 `json:"turn_id"`
+	End    int   `json:"end"`
 }
 
 type Runner struct {
@@ -383,7 +433,8 @@ func (r *Runner) followUp(queued store.QueuedMessage, stored int64, anyChoice bo
 		if stored == 0 && queued.ID == 0 {
 			_ = r.store.DeleteMessage(message.ID)
 		}
-		open.followUp = nil
+		// Its input is closed, so the next prompt waits for the end too.
+		open.followUp, open.closing = nil, true
 		return nil, nil, open.released, nil
 	}
 	switch {
@@ -417,6 +468,34 @@ func (r *Runner) PendingFollowUps(sessionID string) []int64 {
 	active.open.mu.Lock()
 	defer active.open.mu.Unlock()
 	return slices.Clone(active.open.pending)
+}
+
+// Transcript is the session's stored messages, followed by the reply its
+// running turn has streamed and not stored yet, and where that turn's prose
+// ends. Prose is nil when no turn runs.
+func (r *Runner) Transcript(sessionID string) ([]store.Message, *Prose, error) {
+	r.mu.Lock()
+	active, ok := r.active[sessionID]
+	r.mu.Unlock()
+	if !ok {
+		messages, err := r.store.ListMessages(sessionID)
+		return messages, nil, err
+	}
+	active.open.mu.Lock()
+	turnID := active.open.turn.ID
+	active.open.mu.Unlock()
+	live := &active.open.prose
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	messages, err := r.store.ListMessages(sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if live.text.Len() > 0 {
+		messages = append(messages, store.Message{SessionID: sessionID, TurnID: turnID,
+			Role: store.RoleAssistant, Content: live.text.String(), CreatedAt: time.Now().UnixMilli(), Streaming: true})
+	}
+	return messages, &Prose{TurnID: turnID, End: live.end}, nil
 }
 
 // BackgroundTasks lists what the session's running turn has left working,
@@ -476,7 +555,14 @@ func (r *Runner) send(queued store.QueuedMessage, stored int64, anyChoice bool) 
 	if joined != nil {
 		return turn, joined, nil
 	}
-	if ending != nil {
+	// A turn that refuses a prompt is normally a turn winding down, so the
+	// prompt waits for it and starts the next one. It is not always: a turn
+	// whose input has closed can still run for as long as its background work
+	// does, and then nothing is ever written to it again. Waiting out
+	// forceWait and reporting the session busy would drop the prompt on the
+	// floor, so it goes to the queue instead and runs when the turn ends.
+	refused := ending != nil
+	if refused {
 		select {
 		case <-ending:
 		case <-time.After(forceWait):
@@ -485,7 +571,54 @@ func (r *Runner) send(queued store.QueuedMessage, stored int64, anyChoice bool) 
 	r.transfer.RLock()
 	defer r.transfer.RUnlock()
 	turn, err = r.sendDuringTransferLock(queued, stored)
+	if refused && errors.Is(err, ErrBusy) {
+		if err := r.keepRefused(queued, stored); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, ErrPromptKept
+	}
 	return turn, nil, err
+}
+
+// keepRefused puts a prompt the running turn would not take, and did not end
+// for, somewhere it can still be seen. A queued row was never removed and a
+// stored prompt is still in the transcript as one the agent never processed;
+// only a prompt typed straight into the session has nothing of its own left,
+// since handing it over deleted the message it was stored as.
+//
+// It runs the prompt when the turn ends rather than waiting for the project's
+// queue to reach it, as ForceQueued does: a paused queue or another session
+// busy in the same project must not hold a prompt its own turn already
+// refused. A forced prompt already pending for the session is left alone, and
+// this one waits in the queue behind it instead.
+func (r *Runner) keepRefused(queued store.QueuedMessage, stored int64) error {
+	if queued.ID != 0 || stored != 0 {
+		return nil
+	}
+	sess, queuedID, err := r.enqueue(queued.SessionID, queued.Prompt, 0)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	if _, pending := r.forced[sess.ID]; pending {
+		r.mu.Unlock()
+		// Not here: send still holds the transfer lock.
+		go r.schedule(sess.ProjectID)
+		return nil
+	}
+	done := make(chan error, 1)
+	_, running := r.active[sess.ID]
+	if running {
+		r.forced[sess.ID] = forcedPrompt{id: queuedID, done: done}
+	}
+	r.mu.Unlock()
+	if !running {
+		// The turn that refused it is already gone, so nothing of this
+		// session's own is in the way: start it here instead of waiting for a
+		// turn that is not coming.
+		go r.runForced(sess.ProjectID, queuedID, done)
+	}
+	return nil
 }
 
 // WithIdleProject prevents new turns and clock fires while project data moves.
@@ -609,19 +742,24 @@ func (r *Runner) sendDuringTransferLock(queued store.QueuedMessage, stored int64
 		r.busyChanged()
 		stopping := r.stopping
 		r.mu.Unlock()
-		close(open.released)
 		cancel()
+		if forced && !stopping {
+			// The forced prompt is the next turn. Sends waiting on this one
+			// are told it ended only after that, so none starts ahead of it.
+			go func() {
+				defer close(open.released)
+				r.runForced(sess.ProjectID, next.id, next.done)
+			}()
+			return
+		}
+		close(open.released)
 		if stopping {
 			if forced {
 				next.done <- errShuttingDown
 			}
 			return
 		}
-		if forced {
-			go r.runForced(sess.ProjectID, next.id, next.done)
-		} else {
-			go r.schedule(sess.ProjectID)
-		}
+		go r.schedule(sess.ProjectID)
 	}
 	turn, err := r.store.StartTurn(sessionID, sess.Model, sess.Effort)
 	if err != nil {
@@ -676,7 +814,7 @@ func (r *Runner) sendDuringTransferLock(queued store.QueuedMessage, stored int64
 	if err != nil {
 		// Nothing was produced, so an outage leaves no trace but the waiting
 		// prompt: the attempt is erased and the clock owns it from here.
-		if r.holdForOutage(sess, queued, 0, turn, err.Error(), true) {
+		if r.holdForOutage(sess, turn, err.Error(), true, &turnInput{queued: queued}) {
 			release()
 			return nil, ErrProviderAway
 		}
@@ -710,7 +848,7 @@ func (r *Runner) sendDuringTransferLock(queued store.QueuedMessage, stored int64
 // scheduler picked up straight away is already gone from that list and the
 // transcript never draws it as queued.
 func (r *Runner) Enqueue(sessionID, prompt string) ([]store.QueuedMessage, error) {
-	sess, err := r.enqueue(sessionID, prompt, 0)
+	sess, _, err := r.enqueue(sessionID, prompt, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -722,10 +860,12 @@ func (r *Runner) Enqueue(sessionID, prompt string) ([]store.QueuedMessage, error
 // while holding the transfer lock, then dispatch after releasing that lock.
 // stored is a prompt the transcript holds already, one the agent never
 // processed, which leaves the transcript for the queue; 0 for a new one.
-func (r *Runner) enqueue(sessionID, prompt string, stored int64) (*store.Session, error) {
-	sess, err := r.store.GetSession(sessionID)
+// queuedID is the new row's id, for a caller that wants to run it ahead of
+// its place in the queue; 0 when stored is set, since that row is never one.
+func (r *Runner) enqueue(sessionID, prompt string, stored int64) (sess *store.Session, queuedID int64, err error) {
+	sess, err = r.store.GetSession(sessionID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// Claimed here rather than when the prompt finally runs: a queued prompt
 	// is already the conversation's first, and what it will be given is worth
@@ -736,19 +876,23 @@ func (r *Runner) enqueue(sessionID, prompt string, stored int64) (*store.Session
 	if stored != 0 {
 		err = r.queueStored(sess, stored)
 	} else {
-		_, err = r.store.EnqueueMessage(sessionID, prompt, sess.Provider, sess.AccountID, sess.Model, sess.Effort)
+		var v *store.QueuedMessage
+		v, err = r.store.EnqueueMessage(sessionID, prompt, sess.Provider, sess.AccountID, sess.Model, sess.Effort)
+		if err == nil {
+			queuedID = v.ID
+		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if err := r.unarchiveTask(sess); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// A queued prompt may wait behind another session for a while. Name its
 	// session after the queue row exists, so the title is never ahead of the
 	// user's accepted prompt.
 	r.nameTask(sess, prompt)
-	return sess, nil
+	return sess, queuedID, nil
 }
 
 // Accepted prompts reopen their task before it runs or waits in the queue.
@@ -1036,7 +1180,9 @@ func (r *Runner) dispatch(projectID int64) {
 	// new row, so this one is dropped either way: what is removed here is the
 	// row that was claimed, not the prompt.
 	if _, err := r.sendQueued(queued); err != nil {
-		if err == ErrBusy {
+		// Both leave the row where it is: the prompt has not run, so removing
+		// it below would throw it away.
+		if err == ErrBusy || errors.Is(err, ErrPromptKept) {
 			return
 		}
 		if !errors.Is(err, ErrProviderAway) && sess.ScheduleID != 0 {
@@ -1143,7 +1289,7 @@ func (r *Runner) background(work func()) {
 func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.Turn, queued store.QueuedMessage, open *openTurn, events <-chan agent.Event, release func()) {
 	defer release()
 
-	var text strings.Builder
+	live := &open.prose
 	var failure string
 	// produced is whether the turn got anywhere before it ended: a word of
 	// prose, a tool call, a background task, or tokens the provider charged
@@ -1152,12 +1298,17 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 	// record and requeueing it as if nothing had been tried. See
 	// 045-provider-outage-retry.md.
 	var produced bool
-	// input is what the agent is answering: the turn's prompt, then each
-	// follow-up it takes, and nothing once a reply ends, or while it answers
-	// a background task's notification. An outage puts back an input it
-	// interrupted before any work was done for it; otherwise the task goes on
-	// with ResumePrompt.
-	input := &turnInput{queued: queued}
+	// earlier is whether it had before the agent started on the turn's own
+	// prompt, and spent the output tokens charged by then: work done for the
+	// notifications an earlier process left behind, not for the prompt.
+	var earlier bool
+	var spent int64
+	// inputs are what the agent is answering: the turn's prompt, then the
+	// follow-ups it takes, several when it answers them together, and none
+	// once a reply ends, or while it answers a background task's notification.
+	// An outage puts back inputs it interrupted before any work was done for
+	// them; otherwise the task goes on with ResumePrompt.
+	inputs := []*turnInput{{queued: queued}}
 	var cut *interruption
 	// resume is the ResumePrompt waiting in the queue since a reply failed on
 	// an outage while the turn went on, and resumeFailure that failure. resumes
@@ -1167,21 +1318,30 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 	// idle is whether no reply is under way: an error then comes from the CLI
 	// exiting, not from the agent's work.
 	var idle bool
+	// lastOut is whether the last reply to end was the turn's last. It is not
+	// open.closing, which a refused prompt sets as well.
+	var lastOut bool
 	worked := func() {
 		produced = true
-		if input != nil {
-			input.worked = true
+		for _, in := range inputs {
+			in.worked = true
 		}
 	}
 
 	// flushText writes the assistant prose accumulated so far. Called before
-	// each tool call or new background task so the transcript keeps its order.
+	// each of the main agent's tool calls or approval requests, and before a
+	// new background task, so the transcript keeps its order. A subagent's
+	// calls and requests do not call it: the CLI interleaves them with the
+	// main agent's reply, which must stay one message. Their rows are stored
+	// as they come, so they land above the reply that was being written.
 	flushText := func() {
-		if text.Len() == 0 {
+		live.mu.Lock()
+		defer live.mu.Unlock()
+		if live.text.Len() == 0 {
 			return
 		}
-		r.store.AddMessage(sess.ID, turn.ID, store.RoleAssistant, text.String())
-		text.Reset()
+		r.store.AddMessage(sess.ID, turn.ID, store.RoleAssistant, live.text.String())
+		live.text.Reset()
 		worked()
 	}
 
@@ -1219,11 +1379,13 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 	for ev := range events {
 		var message *store.Message
 		var replaces int64
+		var end int
+		var rowID int64
 		var queueChanged bool
 		// A background subagent's tool calls are not the agent replying.
 		subagent := ev.Tool != nil && ev.Tool.Subagent
 		switch ev.Type {
-		case agent.EventSessionStarted, agent.EventText, agent.EventToolUse, agent.EventFollowUp:
+		case agent.EventSessionStarted, agent.EventText, agent.EventToolUse, agent.EventFollowUp, agent.EventPromptTaken:
 			idle = idle && subagent
 		}
 		switch ev.Type {
@@ -1233,12 +1395,16 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 				sess.ProviderSessionID = ev.ProviderSessionID
 			}
 		case agent.EventText:
-			text.WriteString(ev.Text)
+			end = live.add(ev.Text)
 		case agent.EventToolUse:
-			flushText()
+			if !subagent {
+				flushText()
+			}
 			if ev.Tool != nil {
-				r.store.AddMessage(sess.ID, turn.ID, store.RoleTool,
-					toolSummary(ev.Tool))
+				if row, err := r.store.AddMessage(sess.ID, turn.ID, store.RoleTool,
+					toolSummary(ev.Tool)); err == nil {
+					rowID = row.ID
+				}
 				if subagent {
 					produced = true
 				} else {
@@ -1270,6 +1436,7 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 			// agent waited on and per prompt it took meanwhile. Each is its
 			// own message.
 			flushText()
+			end = live.end // only this loop writes it
 			open.mu.Lock()
 			open.followUp, open.closing = ev.FollowUp, ev.FollowUp == nil
 			open.mu.Unlock()
@@ -1278,14 +1445,25 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 				// run and it takes prompts. The failure was the reply's, not the
 				// turn's, so it is settled here. After an outage the agent is
 				// told to go on once the provider is back. After any other
-				// failure a follow-up it interrupted is left as never processed,
-				// for the user to send again. The turn ends as its last reply
-				// does.
+				// failure the follow-ups it interrupted are left as never
+				// processed, for the user to send again. The turn ends as its
+				// last reply does.
 				if resume = r.queueResume(ctx, sess, queued, cut, resumes, failure); resume != 0 {
 					resumes++
 					resumeFailure = failure
-				} else if cut.input != nil && cut.input.message != 0 {
-					message, _ = r.store.DetachMessage(cut.input.message)
+				} else {
+					// An event carries one message, so each but the last goes
+					// out on a done of its own.
+					for _, in := range cut.inputs {
+						if in.message == 0 {
+							continue
+						}
+						if message != nil {
+							r.hub.Publish(sess.ID, Event{SessionID: sess.ID, ProjectID: sess.ProjectID, TurnID: turn.ID,
+								Event: agent.Event{Type: agent.EventDone}, Message: message, AcceptsPrompts: true, End: end})
+						}
+						message, _ = r.store.DetachMessage(in.message)
+					}
 				}
 				failure, cut = "", nil
 				queueChanged = true
@@ -1294,7 +1472,7 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 				_ = r.store.DropResumes(sess.ID, 0)
 				resume, resumes, queueChanged = 0, 0, true
 			}
-			input, idle = nil, true
+			inputs, idle, lastOut = nil, true, ev.FollowUp == nil
 			if ev.Usage != nil {
 				turn.InputTokens = ev.Usage.InputTokens
 				turn.OutputTokens = ev.Usage.OutputTokens
@@ -1318,7 +1496,7 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 				turn.SubagentCacheWriteTokens = ev.Usage.SubagentCacheWriteTokens
 				turn.SubagentCount = ev.Usage.SubagentCount
 				turn.UsageBreakdown = ev.Usage.UsageBreakdown
-				produced = produced || ev.Usage.OutputTokens > 0
+				produced = produced || ev.Usage.OutputTokens > spent
 			}
 		case agent.EventError:
 			// A CLI exits with an error code after a reply that failed. That
@@ -1328,23 +1506,23 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 				continue
 			}
 			flushText()
-			row, _ := r.store.AddMessage(sess.ID, turn.ID, store.RoleError, ev.Text)
+			if row, err := r.store.AddMessage(sess.ID, turn.ID, store.RoleError, ev.Text); err == nil {
+				rowID = row.ID
+			}
 			// Nor may what it leaves on stderr hide an outage.
 			if kind, _ := agent.Outage(failure, time.Now()); kind == agent.NoOutage && !settled {
 				failure = ev.Text
-				open.mu.Lock()
-				cut = &interruption{input: input, ended: idle && open.closing}
-				open.mu.Unlock()
-				if row != nil {
-					cut.errorRow = row.ID
-				}
+				cut = &interruption{inputs: inputs, ended: idle && lastOut, errorRow: rowID}
 			}
 		case agent.EventApproval:
 			if ev.Approval == nil {
 				continue
 			}
 			// Prose so far goes in first, so the transcript reads in order.
-			flushText()
+			if !ev.Approval.Subagent {
+				flushText()
+			}
+			end = live.end
 			if r.askUser(sess, turn, ev.Approval) {
 				// Answered at once, as the settings say: nobody is asked.
 				continue
@@ -1353,6 +1531,14 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 			if ev.Approval == nil || !r.withdrawApproval(ev.Approval.ID) {
 				continue
 			}
+		case agent.EventPromptTaken:
+			// The replies before this one answered notifications an earlier
+			// process left behind. This one answers the turn's prompt, which
+			// nothing has been done for yet. What they did stays in the turn.
+			flushText()
+			inputs = []*turnInput{{queued: queued}}
+			earlier, produced, spent = earlier || produced, false, turn.OutputTokens
+			continue
 		case agent.EventFollowUp:
 			open.mu.Lock()
 			if len(open.pending) == 0 {
@@ -1366,9 +1552,9 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 			flushText()
 			message, replaces, _ = r.store.MoveMessageToEnd(id, turn.ID)
 			if message != nil {
-				input = &turnInput{message: message.ID, queued: store.QueuedMessage{SessionID: sess.ID, Prompt: message.Content,
+				inputs = append(inputs, &turnInput{message: message.ID, queued: store.QueuedMessage{SessionID: sess.ID, Prompt: message.Content,
 					Provider: open.choice.Provider, AccountID: open.choice.AccountID,
-					Model: open.choice.Model, Effort: open.choice.Effort, CreatedAt: message.CreatedAt}}
+					Model: open.choice.Model, Effort: open.choice.Effort, CreatedAt: message.CreatedAt}})
 			}
 		case agent.EventBackground:
 			if ev.Background == nil {
@@ -1383,7 +1569,7 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 			r.mu.Unlock()
 		}
 		out := Event{SessionID: sess.ID, ProjectID: sess.ProjectID, TurnID: turn.ID, Event: ev, Message: message,
-			Replaces: replaces, AcceptsPrompts: ev.FollowUp != nil}
+			Replaces: replaces, AcceptsPrompts: ev.FollowUp != nil, End: end, RowID: rowID}
 		r.hub.Publish(sess.ID, out)
 		if queueChanged {
 			r.publishQueue(sess.ID)
@@ -1434,7 +1620,7 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 	switch {
 	case r.stopped(ctx):
 	case failure != "":
-		held = r.holdInterrupted(sess, queued, cut, turn, failure, produced, resumes)
+		held = r.holdInterrupted(sess, queued, cut, turn, failure, produced, earlier, resumes)
 	case resume != 0:
 		// Its last reply failed on an outage, and no other followed. The row
 		// is gone if the user deleted it.

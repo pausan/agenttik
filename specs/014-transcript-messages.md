@@ -52,8 +52,9 @@ are available after a failed or stopped turn, once the task is no longer running
 
 Editing is offered only for a `user` message that has been stored. A message
 still arriving over the stream is built locally and has no id to rewrite, so
-the transcript is re-read from the store when a turn ends — which is also what
-reconciles anything the stream and the store disagree about.
+the transcript is re-read from the store when a turn ends. Prose the stream
+lost is repaired sooner, while the turn runs; see
+[004](004-ui.md#live-updates).
 After an edit is accepted, the transcript, queue and running state are read
 back together. A fast retry that finishes before the edit request returns
 therefore stays finished in the UI.

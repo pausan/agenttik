@@ -4,6 +4,7 @@ package runner
 import (
 	"context"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/pausan/agenttik/app/internal/agent"
@@ -67,11 +68,12 @@ type turnInput struct {
 	worked  bool
 }
 
-// interruption is where a failure caught the agent: the input it was
-// answering, nil for a background task's notification, and whether the turn's
-// last reply was already out, when nothing is left to go on with.
+// interruption is where a failure caught the agent: the inputs it was
+// answering together, oldest first and none for a background task's
+// notification, and whether the turn's last reply was already out, when
+// nothing is left to go on with.
 type interruption struct {
-	input    *turnInput
+	inputs   []*turnInput
 	ended    bool
 	errorRow int64
 }
@@ -106,23 +108,33 @@ func (r *Runner) outage(sess *store.Session, failure string) (agent.OutageKind, 
 	return agent.NameLimit(limits, resetAt, now)
 }
 
-// hold queues what continues the task once the provider is back, and reports
-// its row, or 0 when the failure is not an outage. taken is the prompt's
-// message when it goes back out of the transcript, 0 when it is not in it.
-func (r *Runner) hold(sess *store.Session, queued store.QueuedMessage, taken int64, failure string) int64 {
+// hold queues what continues the task once the provider is back, oldest first,
+// and reports the first one's row, or 0 when the failure is not an outage. All
+// wait for the same retry. An input stored as a message leaves the transcript.
+func (r *Runner) hold(sess *store.Session, failure string, inputs ...*turnInput) int64 {
 	kind, resetAt := r.outage(sess, failure)
 	if kind == agent.NoOutage {
 		return 0
 	}
 	_ = r.store.DropResumes(sess.ID, 0)
-	at := retryAt(time.Now(), resetAt, queued.RetryCount, kind)
-	row, err := r.store.RequeueTaken(queued, at.UnixMilli(), failure, taken)
-	if err != nil {
-		// It could not be put anywhere safe, so the failure is reported as
-		// the one it is rather than quietly dropped.
-		return 0
+	at := retryAt(time.Now(), resetAt, inputs[0].queued.RetryCount, kind)
+	var first int64
+	for i, in := range inputs {
+		row, err := r.store.RequeueTaken(in.queued, at.UnixMilli(), failure, in.message)
+		switch {
+		case err == nil && i == 0:
+			first = row.ID
+		case err != nil && i == 0:
+			// It could not be put anywhere safe, so the failure is reported as
+			// the one it is rather than quietly dropped.
+			return 0
+		case err != nil:
+			// The retry is booked, so this one is left unprocessed instead,
+			// out of the turn before it can be discarded.
+			_, _ = r.store.DetachMessage(in.message)
+		}
 	}
-	return row.ID
+	return first
 }
 
 // resumePrompt is the prompt that picks up a turn's work, on the choice the
@@ -138,41 +150,63 @@ func (r *Runner) resumePrompt(queued store.QueuedMessage, retries int64) store.Q
 // queueResume queues ResumePrompt after a reply that failed on an outage while
 // its turn goes on, and reports its row, 0 when there is nothing to wait for.
 // An earlier ResumePrompt that got nowhere leaves the transcript with its
-// error, so a long outage does not fill it with attempts.
+// error, so a long outage does not fill it with attempts. The error stays when
+// the reply was answering a prompt of the user's too.
 func (r *Runner) queueResume(ctx context.Context, sess *store.Session, queued store.QueuedMessage, cut *interruption, retries int64, failure string) int64 {
 	if r.stopped(ctx) {
 		return 0
 	}
-	id := r.hold(sess, r.resumePrompt(queued, retries), 0, failure)
+	id := r.hold(sess, failure, &turnInput{queued: r.resumePrompt(queued, retries)})
 	if id == 0 {
 		_ = r.store.DropResumes(sess.ID, 0)
 		return 0
 	}
-	if in := cut.input; in != nil && in.message != 0 && !in.worked && in.queued.Prompt == store.ResumePrompt {
-		_ = r.store.DeleteMessage(in.message)
+	nowhere := 0
+	for _, in := range cut.inputs {
+		if in.message != 0 && !in.worked && in.queued.Prompt == store.ResumePrompt {
+			_ = r.store.DeleteMessage(in.message)
+			nowhere++
+		}
+	}
+	if nowhere > 0 && nowhere == len(cut.inputs) {
 		_ = r.store.DeleteMessage(cut.errorRow)
 	}
 	return id
 }
 
 // holdInterrupted holds a turn that ended on failure, when the failure is an
-// outage. An input the agent had done nothing for goes back as it was. Past
-// that, sending it again would do the work twice: ResumePrompt goes instead.
-func (r *Runner) holdInterrupted(sess *store.Session, queued store.QueuedMessage, cut *interruption, turn *store.Turn, failure string, produced bool, resumes int64) bool {
-	if in := cut.input; in != nil && in.message == 0 && !produced {
-		return r.holdForOutage(sess, in.queued, 0, turn, failure, true)
-	} else if in != nil && in.message != 0 && !in.worked {
-		in.queued.RetryCount = resumes
-		return r.holdForOutage(sess, in.queued, in.message, turn, failure, false)
+// outage. Inputs the agent had done nothing for go back as they were, in the
+// order they were sent. Past that, sending them again would do the work twice:
+// ResumePrompt goes instead, once for all it was answering together.
+//
+// produced says the turn got anywhere since the agent started on its own
+// prompt, and earlier that it had before, answering old notifications.
+func (r *Runner) holdInterrupted(sess *store.Session, queued store.QueuedMessage, cut *interruption, turn *store.Turn, failure string, produced, earlier bool, resumes int64) bool {
+	inputs := cut.inputs
+	own := len(inputs) > 0 && inputs[0].message == 0
+	worked := own && produced || slices.ContainsFunc(inputs, func(in *turnInput) bool { return in.worked })
+	if len(inputs) > 0 && !worked {
+		retries := max(resumes, inputs[0].queued.RetryCount)
+		for i := len(inputs) - 1; i >= 0; i-- {
+			in := inputs[i]
+			in.queued.RetryCount = retries
+			// The queue runs in order of acceptance. One accepted before
+			// another and sent after it must not pass it.
+			if i+1 < len(inputs) {
+				in.queued.CreatedAt = min(in.queued.CreatedAt, inputs[i+1].queued.CreatedAt)
+			}
+		}
+		return r.holdForOutage(sess, turn, failure, own && !earlier, inputs...)
 	}
 	if cut.ended {
 		return false
 	}
-	return r.holdForOutage(sess, r.resumePrompt(queued, max(resumes, queued.RetryCount)), 0, turn, failure, false)
+	return r.holdForOutage(sess, turn, failure, false,
+		&turnInput{queued: r.resumePrompt(queued, max(resumes, queued.RetryCount))})
 }
 
 // holdForOutage ends a turn that failed because the provider was away, with
-// queued waiting to continue it, and reports whether it did. A failure that is
+// inputs waiting to continue it, and reports whether it did. A failure that is
 // the request's own fault is not one of these and is left to be reported.
 //
 // discard says the turn never got anywhere. Such an attempt is erased —
@@ -180,9 +214,10 @@ func (r *Runner) holdInterrupted(sess *store.Session, queued store.QueuedMessage
 // and an error bubble per attempt in the transcript, and counts each one among
 // the turns the session is said to have spent, for work that never happened.
 // An attempt that did produce something is kept and closed as the failure it
-// was: whatever it did to the project is real.
-func (r *Runner) holdForOutage(sess *store.Session, queued store.QueuedMessage, taken int64, turn *store.Turn, failure string, discard bool) bool {
-	if r.hold(sess, queued, taken, failure) == 0 {
+// was: whatever it did to the project is real. Erasing it deletes every message
+// still in the turn, so what goes back leaves the transcript first.
+func (r *Runner) holdForOutage(sess *store.Session, turn *store.Turn, failure string, discard bool, inputs ...*turnInput) bool {
+	if r.hold(sess, failure, inputs...) == 0 {
 		return false
 	}
 	if discard {

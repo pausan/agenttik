@@ -437,8 +437,10 @@ func (p *streamParser) handleLine(line []byte, out chan<- agent.Event) {
 		}
 	case "user":
 		if env.IsReplay {
-			if p.host != nil && p.host.took(env.Message.Content.text()) {
-				out <- agent.Event{Type: agent.EventFollowUp}
+			if p.host != nil {
+				for _, taken := range p.host.took(env.Message.Content.text()) {
+					out <- agent.Event{Type: taken}
+				}
 			}
 			return
 		}
@@ -482,7 +484,8 @@ func (p *streamParser) handleLine(line []byte, out chan<- agent.Event) {
 		// Closing stdin is what lets a stream-json CLI exit instead of
 		// waiting for another prompt. It also kills the background tasks the
 		// agent said it would wait for, so stdin stays open until a reply
-		// ends with none running and no prompt waiting. Meanwhile the turn
+		// ends with none running and no prompt waiting (keepOpen says for how
+		// long one is waited for). Meanwhile the turn
 		// takes the user's prompts.
 		running, ended := p.taskCounts()
 		held := ended > p.endedBefore

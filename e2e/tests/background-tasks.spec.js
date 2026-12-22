@@ -1,4 +1,4 @@
-import { addProject, expect, newTask, openProject, pickModel, sendPrompt, test } from "../fixtures.js";
+import { addProject, expect, newTask, openProject, pickModel, sendPrompt, sidebar, test } from "../fixtures.js";
 
 /* Background work stays in the transcript between the tools that surround
    its first report, through updates, turn completion and reloads. */
@@ -308,4 +308,69 @@ test("a prompt for another model asks before going into the running turn", async
   await expect(text("Deploy game A.")).toHaveCount(2);
   await expect(working).toHaveCount(0);
   await expect(page.getByLabel("Background task", { exact: true })).toContainText("stopped");
+});
+
+/* Renaming a task reads its session again. Whatever streams while that read is
+   out keeps its place: the reply, then the tool row, then the next reply. The
+   turn stays open on a background task, so no last read tidies the screen. */
+test("renaming a task while its reply streams keeps the transcript in order", async ({ page }) => {
+  await addProject(page);
+  await openProject(page);
+  await newTask(page);
+  await pickModel(page);
+  const first = Array.from({ length: 200 }, (_, i) => `w${i}`).join(" ");
+  await sendPrompt(page, ["@open", "@background start b1 build game A", first].join("\n"));
+  const main = page.locator("main");
+  await expect(main.getByText(/^w0 w1 w2/)).toBeVisible();
+
+  // The read the rename causes is answered as of now, but arrives only after
+  // the rest of the reply, a tool call and the reply after it have streamed.
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let read;
+  let delivered;
+  const answered = new Promise((resolve) => { delivered = resolve; });
+  const transcript = /\/api\/sessions\/[^/?]+$/;
+  await page.route(transcript, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    read ??= await response.json();
+    await held;
+    await route.fulfill({ response });
+    delivered();
+  });
+  const row = sidebar(page).locator(".task-row").first();
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename task", exact: true }).click();
+  await row.getByRole("textbox").fill("Renamed mid-stream");
+  await row.getByRole("textbox").press("Enter");
+  await expect.poll(() => !!read).toBe(true);
+  expect(read.messages.find((m) => m.role === "assistant")?.content || "", "the read was taken before the reply ended")
+    .not.toContain("w199");
+
+  const working = page.getByLabel("Agent working");
+  await expect(working).toContainText("Waiting for 1 background task");
+  await sendPrompt(page, ["@tool Read middle", "Second reply here."].join("\n"));
+  const tool = main.getByText("Read middle", { exact: true });
+  await expect(tool).toBeVisible();
+  await expect(working).toContainText("Waiting for 1 background task");
+  release();
+  await answered;
+  await page.unroute(transcript);
+
+  const check = async () => {
+    const one = main.getByText(first, { exact: true });
+    const two = main.getByText("Second reply here.", { exact: true });
+    for (const part of [one, tool, two]) await expect(part).toHaveCount(1);
+    for (const [left, right] of [[one, tool], [tool, two]]) {
+      expect(await left.evaluate((node, next) => !!(node.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING),
+        await right.elementHandle())).toBe(true);
+    }
+    // Once in the prompt that asked for it, once in the reply: no loose piece.
+    expect((await main.innerText()).match(/\bw199\b/g)).toHaveLength(2);
+  };
+  await check();
+  await page.reload();
+  await expect(working).toContainText("Waiting for 1 background task");
+  await check();
 });

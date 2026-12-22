@@ -58,7 +58,8 @@ tool call the mode does not settle arrives on stdout as:
 
 ```
 {"type":"control_request","request_id":"<uuid>","request":{"subtype":"can_use_tool",
- "tool_name":"Bash","display_name":"Bash","description":"...","input":{...}}}
+ "tool_name":"Bash","display_name":"Bash","description":"...","input":{...},
+ "agent_id":"<set when a subagent asks>"}}
 ```
 
 and the CLI waits. The answer is written to stdin:

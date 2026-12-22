@@ -18,7 +18,7 @@ test("large terminal listings finish within the rendering budget", async ({ page
     const sizes = process.env.PERF_BASELINE ? [20000, 200000] : [20000, 200000, 1000000];
     for (const n of sizes) {
       const budget = n === 1000000 ? 15_000 : 5_000;
-      await page.keyboard.type(`clear; seq 1 ${n}; printf 'bench-%s\\n' ${n}`);
+      await page.keyboard.type(`clear; seq -f %.0f 1 ${n}; printf 'bench-%s\\n' ${n}`);
       const start = Date.now();
       await page.keyboard.press("Enter");
       await expect(async () => {

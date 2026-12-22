@@ -103,8 +103,9 @@ type openTurn struct {
 	turn store.Turn
 	// followUp is set while the turn takes prompts.
 	followUp *agent.FollowUp
-	// closing is set once its last reply is out: the turn is ending by
-	// itself, so a prompt waits for it rather than being refused as busy.
+	// closing is set once its last reply is out, or once it refused a prompt:
+	// the turn is ending by itself, so a prompt waits for it rather than being
+	// refused as busy.
 	closing bool
 	// pending are the stored messages of prompts handed over and not yet
 	// taken, oldest first. Each is stored when accepted, without a turn, and
@@ -432,7 +433,8 @@ func (r *Runner) followUp(queued store.QueuedMessage, stored int64, anyChoice bo
 		if stored == 0 && queued.ID == 0 {
 			_ = r.store.DeleteMessage(message.ID)
 		}
-		open.followUp = nil
+		// Its input is closed, so the next prompt waits for the end too.
+		open.followUp, open.closing = nil, true
 		return nil, nil, open.released, nil
 	}
 	switch {

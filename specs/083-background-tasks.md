@@ -65,8 +65,8 @@ A reply that ends with background tasks still running leaves the turn open
   prompt waits out `forceWait` for it and starts the next turn. A turn whose
   input has closed can run on for as long as its background work does, though,
   and then nothing is ever written to it again. Rather than report the session
-  busy and drop the prompt, the runner leaves it waiting and answers
-  `ErrPromptKept`: a prompt typed into the session goes to the queue, a queued
+  busy and drop the prompt, or any sent after it before the turn ends, the
+  runner leaves it waiting and answers `ErrPromptKept`: a prompt typed into the session goes to the queue, a queued
   row stays in the queue, and a stored unprocessed prompt stays in the
   transcript. `POST /api/sessions/:id/messages` then answers 202 with the
   queue, as the queue endpoint does, and the window shows the prompt there

@@ -787,6 +787,31 @@ func TestPromptRefusedByATurnThatGoesOnIsKept(t *testing.T) {
 	t.Fatalf("the prompt was dropped: queue=%d, messages=%q", len(queued), roles(t, st, sess.ID))
 }
 
+// A prompt sent after one the turn refused is kept like it, not refused as
+// busy: the turn's input is closed for both.
+func TestPromptAfterARefusedOneIsKeptToo(t *testing.T) {
+	defer func(d time.Duration) { forceWait = d }(forceWait)
+	forceWait = 50 * time.Millisecond
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	if _, err := r.Send(sess.ID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()}
+	waitFor(t, func() bool { return r.AcceptsPrompts(sess.ID) }, "the turn to take prompts")
+	p.refuse.Store(true)
+	defer close(p.events)
+	for _, prompt := range []string{"A", "B"} {
+		if _, err := r.Send(sess.ID, prompt); !errors.Is(err, ErrPromptKept) {
+			t.Fatalf("Send %s = %v, want ErrPromptKept", prompt, err)
+		}
+	}
+	queued, err := st.ListQueuedMessages(sess.ID)
+	if err != nil || len(queued) != 2 || queued[0].Prompt != "A" || queued[1].Prompt != "B" {
+		t.Fatalf("queue = %+v, err %v; want A then B", queued, err)
+	}
+}
+
 // A prompt kept by keepRefused must not wait behind the project's ordering:
 // it already missed the turn it was meant for once, and a paused queue or
 // another busy session in the project could otherwise hold it indefinitely.

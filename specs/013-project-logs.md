@@ -12,8 +12,8 @@ branch fetches it and creates a same-name local tracking branch, or switches to
 the existing local branch and syncs fast-forward only. After successful sync,
 the local branch tracks the selected remote branch. For a narrow fetch configuration,
 selection adds that branch's fetch mapping so future pulls resolve its upstream.
-Divergence and checkout
-conflicts are reported in the pane without overwriting local changes or commits.
+Divergence is reported in the pane without overwriting local commits. Local
+changes come along, as described under **Switching with local changes**.
 
 To its right, buttons with tooltips fetch remote branches (refresh), pull (down
 arrow), push (up arrow), and clean merged branches (brush). Fetch refreshes and
@@ -41,6 +41,36 @@ Spinners and busy controls track Git requests, including failures, rather than
 the follow-up refreshes. Cleanup checks remote branches directly after local
 cleanup; no workspace read delays that check. Its busy state ends when the
 remote check answers.
+
+## Switching with local changes
+
+Git carries uncommitted changes itself when the edited files are the same on both
+branches. When it refuses, the server stashes changed and untracked files,
+switches, restores them and drops the stash. The pane says so. The staged and
+unstaged split is kept when Git can restore it; otherwise everything comes back
+unstaged and the message says that. The user's own stashes are not touched.
+
+If the restored changes conflict, the server first puts everything back: the
+original branch or detached commit, the staging split, untracked files, and a
+target branch that was created or fast-forwarded on the way. Then **Local changes
+conflict** lists the files and offers **Cancel** or **Switch & solve conflicts**.
+No state is held while it is open, so Cancel, dismissing it or closing the app
+needs no cleanup. An untracked file that the target branch also has, with other
+content, is a conflict like any other.
+
+**Switch & solve conflicts** switches again and has the merge conflict model
+([069](069-automatic-action-models.md)) edit the conflicted files, for at most ten
+minutes. The server checks that no conflict or marker is left. The result is
+uncommitted and unstaged. The stash with the original changes is kept, since it is
+their only other copy, and the message names it. If solving fails, everything is
+put back and the error is shown. If other files were edited meanwhile, going back
+would lose those edits, so nothing is undone and the error names the stash.
+A stash left by an app exit during a switch is called `agenttik: switching from X
+to Y`.
+
+Any other refusal, such as a branch checked out in another worktree, restores the
+changes on the original branch and shows Git's error. Detection never reads Git's
+messages, which may be translated. Checkout commit and Pull do not stash.
 
 ## Merge and rebase
 
@@ -190,7 +220,7 @@ other, revision included.
 | Method | Path | Answers |
 |---|---|---|
 | GET | `/api/projects/:id/log?limit=&graph=` | `{branch, branches[], remoteBranches[{remote,branch,tip}], head, operation, commits[]}` — up to 500 commits in topological order; graph includes all branch/tag histories; picker refs have empty `tip` |
-| POST | `/api/projects/:id/branches/:action?repo=` | `{branch, target?}`; switch/pull/push/fetch return 204; switch optionally accepts `remote` to fetch and sync a local tracking branch; push returns `{confirmPush:true}` when confirmation is needed, and accepts `setUpstream:true` to publish to origin; a diverged push returns `{confirmForce:true,remote,tip,error}`, and `force:<tip>` force pushes with that lease; fetch also accepts an empty branch; checkout accepts `{hash}` and returns 204; tag accepts `{hash,name}` and returns 204; delete-tag accepts `{name}`, deletes that local tag and returns 204; push-tag and push-branch accept `{name}`, push that ref to origin and return 204; clean returns `{deleted[]}`; check-remote returns `{remotes[{remote,branch,tip}]}`; clean-remote accepts `{branch,remotes[]}` and returns `{deleted[],error?}`; merge/rebase/continue/abort return `{message}` |
+| POST | `/api/projects/:id/branches/:action?repo=` | `{branch, target?}`; switch/pull/push/fetch return 204; switch optionally accepts `remote` to fetch and sync a local tracking branch, and returns `{message}` after stashing local changes or `{conflicts[]}` when they conflict and nothing was switched, where `resolve:true` has the model solve them; push returns `{confirmPush:true}` when confirmation is needed, and accepts `setUpstream:true` to publish to origin; a diverged push returns `{confirmForce:true,remote,tip,error}`, and `force:<tip>` force pushes with that lease; fetch also accepts an empty branch; checkout accepts `{hash}` and returns 204; tag accepts `{hash,name}` and returns 204; delete-tag accepts `{name}`, deletes that local tag and returns 204; push-tag and push-branch accept `{name}`, push that ref to origin and return 204; clean returns `{deleted[]}`; check-remote returns `{remotes[{remote,branch,tip}]}`; clean-remote accepts `{branch,remotes[]}` and returns `{deleted[],error?}`; merge/rebase/continue/abort return `{message}` |
 | GET | `/api/projects/:id/commit?hash=` | `{hash, files[{path,status,additions,deletions,binary}]}` |
 | GET | `/api/projects/:id/commit/diff?hash=&path=` | the same `{path, diff, partial}` a working-tree diff answers |
 

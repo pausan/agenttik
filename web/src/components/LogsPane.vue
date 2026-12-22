@@ -21,6 +21,8 @@ const operation = ref("merge");
 const remoteCleanup = ref(null);
 const pushConfirmation = ref(null);
 const forceConfirmation = ref(null);
+const switchConflict = ref(null);
+const resolving = ref("");
 const tagging = ref(null);
 const target = ref("");
 const targets = computed(() => (S.log.branches || []).filter((name) => name !== S.log.branch));
@@ -37,6 +39,7 @@ watch(() => [currentProjectID(), S.repository], () => {
   remoteCleanup.value = null;
   pushConfirmation.value = null;
   forceConfirmation.value = null;
+  switchConflict.value = null;
   tagging.value = null;
   branchSearch.value = "";
   target.value = "";
@@ -55,6 +58,7 @@ async function act(action, branch = S.log.branch, remotes = [], hash = "", optio
   const repo = S.repository;
   const stillHere = () => id === currentProjectID() && repo === S.repository;
   busy.value = action;
+  resolving.value = options.resolve ? branch : "";
   error.value = "";
   notice.value = "";
   try {
@@ -65,6 +69,7 @@ async function act(action, branch = S.log.branch, remotes = [], hash = "", optio
         pushConfirmation.value = result?.confirmPush ? { branch } : null;
         forceConfirmation.value = result?.confirmForce ? { branch, ...result, setUpstream: !!options.setUpstream } : null;
       }
+      if (action === "switch" && result?.conflicts) switchConflict.value = { branch, remote: options.remote, files: result.conflicts };
       if (result?.message) notice.value = result.message;
       const done = { tag: `Added tag ${options.name}.`, "delete-tag": `Deleted tag ${options.name}.`, "push-tag": `Pushed tag ${options.name} to origin.`, "push-branch": `Pushed ${options.name} to origin.` }[action];
       if (done) notice.value = done;
@@ -88,10 +93,16 @@ async function act(action, branch = S.log.branch, remotes = [], hash = "", optio
     }
   } finally {
     // The action has answered. Slow remote refreshes must not keep it spinning.
-    busy.value = "";
+    busy.value = resolving.value = "";
     // Refresh failures too: Git may have completed part of an operation.
     if (stillHere()) await Promise.all([refreshLog(), refreshChanged(), refreshTree()]);
   }
+}
+// Cancelling needs no request: the server already put everything back.
+function solveSwitch() {
+  const { branch, remote } = switchConflict.value;
+  switchConflict.value = null;
+  act("switch", branch, [], "", { remote, resolve: true });
 }
 // Declining reports the rejected push as a plain failure.
 function declineForce() {
@@ -255,6 +266,18 @@ const menu = computed(() => [[
         <UButton color="error" label="Force push" :loading="busy === 'push'" :disabled="!!busy" @click="act('push', forceConfirmation.branch, [], '', { setUpstream: forceConfirmation.setUpstream, force: forceConfirmation.tip })" />
       </template>
     </UModal>
+    <UModal :open="!!switchConflict" title="Local changes conflict" @update:open="(open) => { if (!open) switchConflict = null; }">
+      <template #body>
+        <p class="text-sm">Your uncommitted changes conflict with <span class="font-mono">{{ switchConflict?.branch }}</span> in these files. Nothing has changed yet. AI can solve the conflicts using the model in Settings → Models; your original changes are kept in a Git stash.</p>
+        <ul class="mt-3 max-h-64 overflow-auto font-mono text-xs">
+          <li v-for="file in switchConflict?.files || []" :key="file">{{ file }}</li>
+        </ul>
+      </template>
+      <template #footer>
+        <UButton color="neutral" variant="ghost" label="Cancel" @click="switchConflict = null" />
+        <UButton icon="i-lucide-sparkle" label="Switch & solve conflicts" :disabled="!!busy" @click="solveSwitch" />
+      </template>
+    </UModal>
     <UModal :open="!!tagging" title="Add tag" @update:open="(open) => { if (!open) tagging = null; }">
       <template #body>
         <form @submit.prevent="addTag">
@@ -315,6 +338,10 @@ const menu = computed(() => [[
       </div>
     </div>
     <div class="min-h-4 shrink-0">
+      <p v-if="resolving" role="status" class="flex items-center gap-1 text-xs text-dimmed">
+        <UIcon name="i-lucide-loader-circle" class="size-3 shrink-0 animate-spin" />
+        Switching to {{ resolving }} and solving conflicts…
+      </p>
       <p v-if="error" role="alert" class="text-xs text-error">{{ error }}</p>
       <p v-if="notice" role="status" class="text-xs text-dimmed">{{ notice }}</p>
     </div>

@@ -105,16 +105,15 @@ func (s *Server) integrateBranches(c *fiber.Ctx, root, action, branch, target st
 		}
 		if status != "" {
 			// Stash the original index so --index restores the staging split.
-			if _, err := runGit(root, "stash", "push", "--include-untracked", "-m", "Temporary integration changes"); err != nil {
-				return badRequest("%s", err)
-			}
-			oid, err := runGit(root, "rev-parse", "refs/stash")
+			oid, err := stashChanges(root, "Temporary integration changes")
 			if err != nil {
 				return badRequest("%s", err)
 			}
-			if err := os.WriteFile(stashFile, []byte(strings.TrimSpace(oid)), 0600); err != nil {
-				_, restoreErr := runGit(root, "stash", "pop", "--index")
-				return badRequest("save stash recovery state: %s (restore: %v)", err, restoreErr)
+			if oid != "" {
+				if err := os.WriteFile(stashFile, []byte(oid), 0600); err != nil {
+					_, restoreErr := runGit(root, "stash", "pop", "--index")
+					return badRequest("save stash recovery state: %s (restore: %v)", err, restoreErr)
+				}
 			}
 		}
 		var args []string
@@ -227,19 +226,24 @@ func (s *Server) finishIntegration(root, action string) error {
 	return fmt.Errorf("too many conflict rounds; retry to continue")
 }
 
-// HEAD includes both staged and unstaged content; exclusions are literal even
-// for filenames containing glob characters. Include new files in the check.
+// Include new files in the check.
 func integrationOutsideChanges(root string, paths []string) (string, error) {
-	args := []string{"diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--", "."}
-	for _, path := range paths {
-		args = append(args, ":(exclude,literal)"+path)
-	}
-	diff, err := runGit(root, args...)
+	diff, err := outsideDiff(root, paths)
 	if err != nil {
 		return "", err
 	}
 	untracked, err := runGit(root, "ls-files", "--others", "--exclude-standard", "-z")
 	return diff + "\x00" + untracked, err
+}
+
+// HEAD includes both staged and unstaged content; exclusions are literal even
+// for filenames containing glob characters.
+func outsideDiff(root string, paths []string) (string, error) {
+	args := []string{"diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--", "."}
+	for _, path := range paths {
+		args = append(args, ":(exclude,literal)"+path)
+	}
+	return runGit(root, args...)
 }
 
 // Apply before dropping so a restoration conflict keeps the saved changes.
@@ -261,16 +265,5 @@ func restoreIntegrationStash(root, path string) error {
 	if err := os.Remove(path); err != nil {
 		return err
 	}
-	stashes, err := runGit(root, "stash", "list", "--format=%H %gd")
-	if err != nil {
-		return err
-	}
-	for _, line := range strings.Split(stashes, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[0] == string(oid) {
-			_, err = runGit(root, "stash", "drop", fields[1])
-			return err
-		}
-	}
-	return nil
+	return dropStash(root, string(oid))
 }

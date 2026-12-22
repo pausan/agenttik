@@ -16,7 +16,7 @@ type remoteBranch struct {
 
 // Remote selection makes a same-name local branch and tracks the chosen remote.
 // Existing local commits are preserved: syncing only permits a fast-forward.
-func switchRemoteBranch(c *fiber.Ctx, root, remote, branch string) error {
+func (s *Server) switchRemoteBranch(c *fiber.Ctx, root, remote, branch string, resolve bool) error {
 	if strings.HasPrefix(remote, "-") {
 		return badRequest("invalid remote")
 	}
@@ -46,20 +46,31 @@ func switchRemoteBranch(c *fiber.Ctx, root, remote, branch string) error {
 			return badRequest("%s", err)
 		}
 	}
-	if _, err := runGit(root, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+	arriving := []string{ref}
+	_, missing := runGit(root, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	if missing == nil {
+		arriving = append(arriving, "refs/heads/"+branch)
+	}
+	result, err := s.carryChanges(root, branch, arriving, resolve, func() error {
+		if missing != nil {
+			_, err := runGit(root, "switch", "--track", "-c", branch, "--", ref)
+			return err
+		}
 		if _, err := runGit(root, "switch", "--no-guess", "--", branch); err != nil {
-			return badRequest("%s", err)
+			return err
 		}
-		if _, err := runGit(root, "merge", "--ff-only", "--", ref); err != nil {
-			return badRequest("%s", err)
-		}
+		_, err := runGit(root, "merge", "--ff-only", "--", ref)
+		return err
+	})
+	if err != nil {
+		return badRequest("%s", err)
+	}
+	if missing == nil && len(result.Conflicts) == 0 {
 		if _, err := runGit(root, "branch", "--set-upstream-to="+ref, "--", branch); err != nil {
 			return badRequest("%s", err)
 		}
-	} else if _, err := runGit(root, "switch", "--track", "-c", branch, "--", ref); err != nil {
-		return badRequest("%s", err)
 	}
-	return c.SendStatus(fiber.StatusNoContent)
+	return sendSwitch(c, result)
 }
 
 // Fetch explicit heads so narrow fetch configurations cannot hide a base or

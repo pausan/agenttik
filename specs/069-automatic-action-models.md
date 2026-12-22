@@ -1,7 +1,7 @@
 # Automatic action models
 
 Settings → Models → Automatic actions has separate model, subscription and effort
-choices for merge/rebase conflict resolution, commit-message generation and
+choices for merge, rebase and branch-switch conflict resolution, commit-message generation and
 transcription correction. General → Speech input also exposes the correction
 choice and its opt-in switch ([097](097-speech-input.md)).
 Choices are shared by windows in the same profile and persist in SQLite.

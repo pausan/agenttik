@@ -9,6 +9,8 @@ export const SEGMENTED = {
 // Keep phone navigation and automatic keyboard focus on the same breakpoint.
 export const MOBILE_QUERY = "(max-width: 767px)";
 export const isMobile = () => window.matchMedia(MOBILE_QUERY).matches;
+// A finger, not a mouse, whatever the width: a tablet counts too.
+export const isTouch = () => window.matchMedia("(pointer: coarse)").matches;
 
 /* The classes of an extra-small ghost neutral icon UButton. Long lists use a
    plain button with these: a UButton's setup costs about 0.4 ms, so the

@@ -75,10 +75,13 @@ type Event struct {
 	AcceptsPrompts bool `json:"accepts_prompts,omitempty"`
 	// BackgroundTasks is set on session_background: how many tasks still run.
 	BackgroundTasks int `json:"background_tasks,omitempty"`
-	// End is set on text events: where the delta ends in all the prose the
-	// turn has streamed, in UTF-16 units. A window that finds a delta
+	// End is set on text, done and approval events: where the turn's streamed
+	// prose ends after the event, in UTF-16 units. A window that finds a delta
 	// starting past what it holds has missed some, and reads the session.
 	End int `json:"end,omitempty"`
+	// RowID is set on tool_use and error events: the stored row's id, so a
+	// window can tell whether a session read already holds it.
+	RowID int64 `json:"row_id,omitempty"`
 }
 
 // activeTurn is a turn in flight. It carries the project so scanning for
@@ -1352,6 +1355,7 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 		var message *store.Message
 		var replaces int64
 		var end int
+		var rowID int64
 		switch ev.Type {
 		case agent.EventSessionStarted:
 			if ev.ProviderSessionID != "" && ev.ProviderSessionID != sess.ProviderSessionID {
@@ -1365,8 +1369,10 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 				flushText()
 			}
 			if ev.Tool != nil {
-				r.store.AddMessage(sess.ID, turn.ID, store.RoleTool,
-					toolSummary(ev.Tool))
+				if row, err := r.store.AddMessage(sess.ID, turn.ID, store.RoleTool,
+					toolSummary(ev.Tool)); err == nil {
+					rowID = row.ID
+				}
 				produced = true
 			}
 		case agent.EventUsage:
@@ -1394,6 +1400,7 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 			// agent waited on and per prompt it took meanwhile. Each is its
 			// own message.
 			flushText()
+			end = live.end // only this loop writes it
 			open.mu.Lock()
 			open.followUp, open.closing = ev.FollowUp, ev.FollowUp == nil
 			open.mu.Unlock()
@@ -1437,7 +1444,9 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 		case agent.EventError:
 			failure = ev.Text
 			interrupted, interruptedMessage = inFlight, inFlightMessage
-			r.store.AddMessage(sess.ID, turn.ID, store.RoleError, ev.Text)
+			if row, err := r.store.AddMessage(sess.ID, turn.ID, store.RoleError, ev.Text); err == nil {
+				rowID = row.ID
+			}
 		case agent.EventApproval:
 			if ev.Approval == nil {
 				continue
@@ -1446,6 +1455,7 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 			if !ev.Approval.Subagent {
 				flushText()
 			}
+			end = live.end
 			if r.askUser(sess, turn, ev.Approval) {
 				// Answered at once, as the settings say: nobody is asked.
 				continue
@@ -1490,7 +1500,7 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 			r.mu.Unlock()
 		}
 		out := Event{SessionID: sess.ID, ProjectID: sess.ProjectID, TurnID: turn.ID, Event: ev, Message: message,
-			Replaces: replaces, AcceptsPrompts: ev.FollowUp != nil, End: end}
+			Replaces: replaces, AcceptsPrompts: ev.FollowUp != nil, End: end, RowID: rowID}
 		r.hub.Publish(sess.ID, out)
 		if ev.Type == agent.EventBackground || ev.Type == agent.EventDone {
 			if tasks, accepts := r.BackgroundWork(sess.ID); tasks != shownTasks || accepts != shownAccepts {

@@ -66,3 +66,48 @@ func TestTranscriptHoldsTheUnstoredReply(t *testing.T) {
 		t.Errorf("after the turn: prose %+v, last %+v, want only the stored reply", prose, last)
 	}
 }
+
+// A window draws what streamed during a session read over what it brought, so
+// it has to know which rows that read holds and where each reply ended.
+func TestEventsSayWhereTheyStand(t *testing.T) {
+	fp := &fakeProvider{script: []agent.Event{
+		{Type: agent.EventText, Text: "Hello"},
+		{Type: agent.EventToolUse, Tool: &agent.ToolEvent{Name: "Read"}},
+		{Type: agent.EventText, Text: "Bye"},
+		{Type: agent.EventError, Text: "broke"},
+		{Type: agent.EventDone, Usage: &agent.Usage{}},
+	}}
+	r, st, sess := setup(t, fp)
+	ch, unsub := r.Hub().Subscribe(sess.ID)
+	defer unsub()
+	if _, err := r.Send(sess.ID, "hi"); err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]int64{}
+	end := 0
+	timeout := time.After(2 * time.Second)
+	for end == 0 {
+		select {
+		case ev := <-ch:
+			switch ev.Event.Type {
+			case agent.EventToolUse:
+				rows[store.RoleTool] = ev.RowID
+			case agent.EventError:
+				rows[store.RoleError] = ev.RowID
+			case agent.EventDone:
+				end = ev.End
+			}
+		case <-timeout:
+			t.Fatal("no done event with an end")
+		}
+	}
+	if end != 8 {
+		t.Errorf("done ends at %d, want 8", end)
+	}
+	waitFor(t, func() bool { return !r.Running(sess.ID) }, "turn to finish")
+	for _, m := range mustMessages(t, st, sess.ID) {
+		if want, ok := rows[m.Role]; ok && (want == 0 || want != m.ID) {
+			t.Errorf("%s event names row %d, stored as %d", m.Role, want, m.ID)
+		}
+	}
+}

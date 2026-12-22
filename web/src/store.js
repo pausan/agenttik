@@ -16,8 +16,8 @@ import { projectQueueAction } from "./project-queue.js";
 import { DEFAULT_SCHEDULE, scheduleRecurrence } from "./schedules.js";
 import { createTaskSounds, TASK_SOUNDS_KEY } from "./task-sounds.js";
 import { trackTaskAttention, reconcileTaskCompletions, syncTaskAttention } from "./task-attention.js";
-import { addLiveRow, choiceOf, otherChoice, takeFollowUp, upsertBackgroundMessage, wakesAgent } from "./background-tasks.js";
-import { heldProseEnd, takeProse } from "./live-prose.js";
+import { choiceOf, otherChoice, takeFollowUp, wakesAgent } from "./background-tasks.js";
+import { coversRead, drawLive, endLive as endLiveRow, missesProse, replaceTranscript } from "./live-prose.js";
 import { recordError } from "./diagnostics.js";
 import { writeClipboard } from "./clipboard.js";
 import { api, apiURL, storage, clientStorage, diagnosticStorage, instanceKey, isRemoteConnection, setFlatScope } from "./api";
@@ -3594,21 +3594,15 @@ function onEvent(msg) {
   // A tool call waits on the user, or stopped waiting. Both topics carry it,
   // so it arrives twice; keyed by id, the repeat changes nothing.
   if (msg.event?.type === "approval") {
-    // A subagent asks while the main agent may still be writing; its reply
-    // goes on.
     const tab = sessionTarget(msg.session_id);
-    if (tab && !msg.event.approval?.subagent) endLive(tab);
+    if (tab?.detail) drawStreamed(tab, msg);
     addApproval(msg.session_id, { ...msg.event.approval, turn_id: msg.turn_id });
     return;
   }
   if (msg.event?.type === "approval_resolved") {
     removeApproval(msg.session_id, msg.event.approval?.id);
     const tab = sessionTarget(msg.session_id);
-    // The answer is stored as it comes, above any reply still being written
-    // (a subagent's request), so it is drawn there too.
-    if (tab && msg.message && !tab.detail.messages.some((m) => m.id === msg.message.id)) {
-      addLiveRow(tab.detail.messages, msg.message, true);
-    }
+    if (tab?.detail) drawStreamed(tab, msg);
     return;
   }
   // A turn that waits on background tasks ends one reply after another; only
@@ -3654,6 +3648,7 @@ function onSessionEvent(tab, msg) {
   // Between replies of a turn that waits on background tasks, until the agent
   // starts on something again.
   if (wakesAgent(ev)) tab.detail.waiting = false;
+  drawStreamed(tab, msg);
   switch (ev.type) {
     case "started":
       // A prompt sent again unprocessed comes as stored: the row moves
@@ -3669,25 +3664,12 @@ function onSessionEvent(tab, msg) {
       tab.detail.pending_follow_ups = [];
       break;
     case "follow_up":
-      if (msg.message) takeFollowUp(tab.detail.messages, msg.message, msg.replaces);
       tab.detail.pending_follow_ups = (tab.detail.pending_follow_ups || [])
         .filter((id) => id !== msg.replaces && id !== msg.message?.id);
       // The agent can start on a prompt before Send now's answer arrives,
       // and that answer must not add it back as still waiting.
       tab.takenFollowUps ??= new Set();
       for (const id of [msg.replaces, msg.message?.id]) if (id) tab.takenFollowUps.add(id);
-      break;
-    case "text":
-      appendProse(tab, msg);
-      break;
-    case "thinking":
-      appendLive(tab, "thinking", ev.text);
-      break;
-    case "tool_use":
-      // A subagent's call does not end the main agent's reply.
-      if (!ev.tool) endLive(tab);
-      else addLiveRow(tab.detail.messages, { role: "tool", content: `${ev.tool.name} ${ev.tool.input || ""}`,
-        created_at: Date.now() }, ev.tool.subagent);
       break;
     case "usage":
       // Codex also sends cumulative totals for the active turn. Keep them
@@ -3711,18 +3693,7 @@ function onSessionEvent(tab, msg) {
         ];
       }
       break;
-    case "error":
-      endLive(tab);
-      push(tab, "error", ev.text);
-      break;
-    case "background":
-      if (msg.message) upsertBackgroundMessage(tab.detail.messages, msg.message);
-      break;
     case "done":
-      endLive(tab);
-      // A reply that failed while the turn goes on leaves the follow-up it
-      // interrupted unprocessed, in place (specs/083-background-tasks.md).
-      if (msg.message) takeFollowUp(tab.detail.messages, msg.message);
       // A reply that leaves the turn open lets the prompt bar send into it.
       tab.detail.accepts_prompts = tab.detail.waiting = !msg.stats && !!msg.accepts_prompts;
       if (msg.stats) {
@@ -3752,42 +3723,17 @@ function push(tab, role, content) {
   return message;
 }
 
-/* appendLive grows one message as deltas arrive instead of adding a bubble
-   per token. */
-function appendLive(tab, role, text) {
-  const last = tab.detail.messages.at(-1);
-  if (last && last.streaming && last.role === role) {
-    last.content += text;
-    return;
-  }
-  endLive(tab);
-  tab.detail.messages.push({ role, content: text, created_at: Date.now(), streaming: true });
-}
-
-/* appendProse places a text delta by where it ends in the turn's prose. A
-   delta past a hole — the stream was dropped or replaced meanwhile — reads the
-   session again, which holds the reply so far. While a read is out, deltas
-   wait for it and are placed against what it brings. */
-function appendProse(tab, msg) {
-  const text = msg.event.text || "";
-  // A server too old to place its deltas.
-  if (!msg.end) return appendLive(tab, "assistant", text);
-  if (tab.heldProse) {
-    tab.heldProse.push(msg);
-    return;
-  }
-  const step = takeProse(tab.detail.prose, msg.turn_id, msg.end, text);
-  if (!step) {
-    syncMessages(tab, true);
-    return;
-  }
-  tab.detail.prose = step.at;
-  if (step.text) appendLive(tab, "assistant", step.text);
+/* drawStreamed draws an event as it arrives, a read out or not, and keeps it
+   for that read to draw again if it replaces the transcript. A delta past a
+   hole -- the stream was dropped or replaced meanwhile -- needs a read. */
+function drawStreamed(tab, msg) {
+  const drawn = drawLive(tab.detail, msg);
+  if (!drawn && !tab.streamed) syncMessages(tab, true);
+  tab.streamed?.push(msg);
 }
 
 function endLive(tab) {
-  const last = tab.detail.messages.at(-1);
-  if (last && last.streaming) last.streaming = false;
+  endLiveRow(tab.detail.messages);
 }
 
 /* takeQueued drops the waiting prompt a turn has just claimed, so its text
@@ -3826,7 +3772,8 @@ function startLocal(tab, prompt, turn) {
 async function syncMessages(tab, preserveLive = false) {
   const read = (tab.messagesRead || 0) + 1;
   tab.messagesRead = read;
-  tab.heldProse ??= [];
+  tab.streamed ??= [];
+  let missing = false;
   const lastTurn = tab.detail.turns.at(-1)?.id;
   try {
     const detail = await api("GET", "/api/sessions/" + tab.sessionID);
@@ -3837,12 +3784,10 @@ async function syncMessages(tab, preserveLive = false) {
     tab.detail.origin = detail.origin;
     // Queue edits can arrive while an assistant reply is still streaming,
     // with thinking the store never holds. Keep the local copy only while the
-    // same turn runs remotely and it has all the prose the read has, counting
-    // deltas held while this read was out; a reconnect may have missed a
-    // start, a completion or part of the reply.
-    const prose = heldProseEnd(tab.detail.prose, tab.heldProse, detail.prose?.turn_id);
+    // same turn runs remotely and it has all the prose the read has; a
+    // reconnect may have missed a start, a completion or part of the reply.
     const keepLive = preserveLive && tab.detail.running && detail.running &&
-      lastTurn === detail.turns.at(-1)?.id && prose >= (detail.prose?.end || 0);
+      lastTurn === detail.turns.at(-1)?.id && coversRead(tab.detail.prose, detail.prose);
     tab.detail.session.queue_count = detail.session.queue_count;
     // A turn that ended on a provider being away leaves its prompt queued and
     // the task waiting, so the status comes back with the queue that explains
@@ -3854,9 +3799,9 @@ async function syncMessages(tab, preserveLive = false) {
     }
     tab.detail.pending_follow_ups = detail.pending_follow_ups || [];
     tab.detail.running_choice = detail.running_choice || null;
+    if (!keepLive) replaceTranscript(tab.detail, detail, tab.streamed);
+    missing = missesProse(tab.detail.prose, tab.streamed);
     if (keepLive) return;
-    tab.detail.messages = detail.messages;
-    tab.detail.prose = detail.prose;
     tab.detail.turns = detail.turns;
     tab.detail.outputs = detail.outputs;
     if (!detail.running) {
@@ -3866,12 +3811,11 @@ async function syncMessages(tab, preserveLive = false) {
   } catch {
     /* the transcript on screen is still the one the stream produced */
   } finally {
-    // The latest read places what streamed while it was out; an older one
-    // leaves that to it.
+    // An older read leaves this to the latest one.
     if (read === tab.messagesRead) {
-      const held = tab.heldProse || [];
-      tab.heldProse = null;
-      for (const msg of held) appendProse(tab, msg);
+      tab.streamed = null;
+      // The hole came after this read was answered.
+      if (missing) syncMessages(tab, true);
     }
   }
 }

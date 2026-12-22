@@ -189,6 +189,8 @@ for (const surface of ["Changes", "Tree", "Changes button", "Staged button"]) te
       await dialog.getByRole("button", { name: "Revert", exact: true }).click();
       await expect(dialog).toBeHidden();
     }
+    // With the file staged, "No edited files." shows before the revert too.
+    await expect(pane.locator("button[data-path='file.txt']")).toHaveCount(0);
     await expect(pane.getByText("No edited files.")).toBeVisible();
     expect(await readFile(join(root, "file.txt"), "utf8")).toBe("original\n");
     expect(git("status", "--porcelain")).toBe("");

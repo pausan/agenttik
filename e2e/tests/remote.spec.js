@@ -61,6 +61,8 @@ test("remote CLI serves the remote UI without creating a local database", async 
       });
     });
     await page.goto(clientURL);
+    const started = page.getByText("No projects yet.");
+    await expect(started).toBeVisible();
     await page.keyboard.press("Control+Shift+p");
     await expect(page.getByPlaceholder("Command Palette…")).toBeVisible();
     await page.getByPlaceholder("Command Palette…").fill("Connect to remote");
@@ -80,6 +82,10 @@ test("remote CLI serves the remote UI without creating a local database", async 
     expect(info.version).toBeTruthy();
     expect(response.headers()["x-agenttik-remote"]).toBe(agenttik.url);
     await expect(access(dataDir)).rejects.toThrow();
+    // Connecting reloads the app. Leave it before its server goes away, or
+    // the reads it starts with fail and are logged as errors.
+    await expect(started).toBeVisible();
+    await page.goto("about:blank");
   } finally {
     proc.kill();
     await exited;

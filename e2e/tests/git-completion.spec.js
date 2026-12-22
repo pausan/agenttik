@@ -155,7 +155,9 @@ for (const failed of [false, true]) {
     }
     const pane = inspector(page);
     await pane.getByRole("tab", { name: "Changed", exact: true }).click();
-    await pane.getByRole("button", { name: "Revert changes to file.txt", exact: true }).first().click();
+    // The row's own button reverts without the dialog; the menu entry opens it.
+    await pane.locator("button[data-path='file.txt']").first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Revert changes" }).click();
     const dialog = page.getByRole("dialog", { name: "Revert changes", exact: true });
     const button = dialog.getByRole("button", { name: "Revert", exact: true });
     const held = await holdAction(page, "revert", { json: { paths: ["file.txt"] } }, failed);

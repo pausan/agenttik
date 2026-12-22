@@ -69,7 +69,7 @@ test("a project prompt becomes a mode and a task picks another before its first 
   await text.fill("y".repeat(32001));
   await expect(dialog.getByText("32,001 characters · ~8.0k tokens · over the 32,000 limit, not saved")).toBeVisible();
   await text.blur();
-  await expect(page.getByText("Mode text too long to save")).toBeVisible();
+  await expect(page.getByText("Mode text too long to save", { exact: true })).toBeVisible();
   expect((await (await page.request.get(agenttik.url + "/api/modes")).json()).find((m) => m.title === "TDD").body).toBe("Test first.");
   await text.fill("Test first.");
   await expect(dialog.getByRole("textbox", { name: "Text of Review" })).toHaveCount(0);

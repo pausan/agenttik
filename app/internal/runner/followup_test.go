@@ -962,3 +962,27 @@ func TestKeptPromptIsNotStranded(t *testing.T) {
 		t.Fatalf("ran %q with %d left in the queue, want build, A, B and 0", order, len(q))
 	}
 }
+
+// send holds the transfer lock while it keeps a prompt. Waiting for the
+// dispatch lock there can deadlock with a project move.
+func TestKeepingAPromptDoesNotWaitForTheDispatchLock(t *testing.T) {
+	p := newOpenProvider()
+	r, _, sess := setup(t, p)
+	keepOne(t, p, r, sess.ID, "A")
+	defer close(p.events)
+	defer func(d time.Duration) { forceWait = d }(forceWait)
+	forceWait = 50 * time.Millisecond
+	lock := r.dispatchLock(sess.ProjectID)
+	lock.Lock()
+	defer lock.Unlock()
+	sent := make(chan error, 1)
+	go func() { _, err := r.Send(sess.ID, "B"); sent <- err }()
+	select {
+	case err := <-sent:
+		if !errors.Is(err, ErrPromptKept) {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Send holds the transfer lock while it waits for the dispatch lock")
+	}
+}

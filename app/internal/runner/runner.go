@@ -597,7 +597,8 @@ func (r *Runner) keepRefused(queued store.QueuedMessage, stored int64) error {
 	r.mu.Lock()
 	if _, pending := r.forced[sess.ID]; pending {
 		r.mu.Unlock()
-		r.schedule(sess.ProjectID)
+		// Not here: send still holds the transfer lock.
+		go r.schedule(sess.ProjectID)
 		return nil
 	}
 	done := make(chan error, 1)

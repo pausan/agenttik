@@ -20,6 +20,7 @@ type catalogModel struct {
 	Context       int64    `json:"context_length"`
 	MaxContext    int64    `json:"max_context_length"`
 	ContextWindow int64    `json:"context_window"`
+	MaxInput      int64    `json:"max_input_tokens"` // Anthropic's name for the window
 	Supported     []string `json:"supported_parameters"`
 	Capabilities  *struct {
 		Chat  bool `json:"completion_chat"`
@@ -97,7 +98,7 @@ func (p *Provider) discover(ctx context.Context, key string) ([]agent.Model, err
 			if label == "" {
 				label = m.ID
 			}
-			context := max(m.Context, m.MaxContext, m.ContextWindow)
+			context := max(m.Context, m.MaxContext, m.ContextWindow, m.MaxInput)
 			out = append(out, agent.Model{ID: m.ID, Label: label, ContextWindow: context})
 		}
 		if p.definition.Protocol != "anthropic" || !body.HasMore {

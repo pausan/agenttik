@@ -94,6 +94,20 @@ func TestConnectionLifecyclePrivateStorageAndIsolation(t *testing.T) {
 	}
 }
 
+func TestAnthropicCatalogNamesTheContextWindow(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"claude-x","display_name":"Claude X","max_input_tokens":1000000,"max_tokens":128000}],"has_more":false}`)
+	}))
+	defer upstream.Close()
+	p := New(Definition{ID: "anthropic", Label: "Anthropic", BaseURL: upstream.URL, Protocol: "anthropic"}, t.TempDir())
+	if err := p.Configure(context.Background(), "valid", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if models := p.Models(); len(models) != 1 || models[0].ContextWindow != 1_000_000 {
+		t.Fatal(models)
+	}
+}
+
 func TestOpenRouterValidatesKeyAndFiltersToolModels(t *testing.T) {
 	paths := []string{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

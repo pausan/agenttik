@@ -28,17 +28,19 @@ func (p *Provider) Available() error    { return nil }
 func (p *Provider) Efforts() []string   { return nil }
 
 // Only models with the documented Chat Completions endpoint are offered, so
-// every choice works with either execution mode.
+// every choice works with either execution mode. The windows are the ones
+// models.dev publishes for OpenCode Go, which is what the CLI itself reads;
+// GLM-5.1 is not listed there, so its window stays unknown.
 func (p *Provider) Models() []agent.Model {
 	return []agent.Model{
-		{ID: "glm-5.3-flash", Label: "GLM-5.3-Flash"}, {ID: "glm-5.3", Label: "GLM-5.3"},
-		{ID: "glm-5.2", Label: "GLM-5.2"}, {ID: "glm-5.1", Label: "GLM-5.1"},
-		{ID: "kimi-k3", Label: "Kimi K3"}, {ID: "kimi-k2.7-code", Label: "Kimi K2.7 Code"},
-		{ID: "kimi-k2.6", Label: "Kimi K2.6"}, {ID: "longcat-2.0", Label: "LongCat-2.0"},
-		{ID: "deepseek-v4.1-flash", Label: "DeepSeek V4.1 Flash"},
-		{ID: "deepseek-v4-pro", Label: "DeepSeek V4 Pro"}, {ID: "deepseek-v4-flash", Label: "DeepSeek V4 Flash"},
-		{ID: "mimo-v2.5", Label: "MiMo-V2.5"}, {ID: "mimo-v2.5-pro", Label: "MiMo-V2.5-Pro"},
-		{ID: "hy4-preview", Label: "Hy4 preview"}, {ID: "hy3", Label: "Hy3"},
+		{ID: "glm-5.3-flash", Label: "GLM-5.3-Flash", ContextWindow: 1_000_000}, {ID: "glm-5.3", Label: "GLM-5.3", ContextWindow: 1_000_000},
+		{ID: "glm-5.2", Label: "GLM-5.2", ContextWindow: 1_000_000}, {ID: "glm-5.1", Label: "GLM-5.1"},
+		{ID: "kimi-k3", Label: "Kimi K3", ContextWindow: 1_048_576}, {ID: "kimi-k2.7-code", Label: "Kimi K2.7 Code", ContextWindow: 262_144},
+		{ID: "kimi-k2.6", Label: "Kimi K2.6", ContextWindow: 262_144}, {ID: "longcat-2.0", Label: "LongCat-2.0", ContextWindow: 1_000_000},
+		{ID: "deepseek-v4.1-flash", Label: "DeepSeek V4.1 Flash", ContextWindow: 1_000_000},
+		{ID: "deepseek-v4-pro", Label: "DeepSeek V4 Pro", ContextWindow: 1_000_000}, {ID: "deepseek-v4-flash", Label: "DeepSeek V4 Flash", ContextWindow: 1_000_000},
+		{ID: "mimo-v2.5", Label: "MiMo-V2.5", ContextWindow: 1_000_000}, {ID: "mimo-v2.5-pro", Label: "MiMo-V2.5-Pro", ContextWindow: 1_048_576},
+		{ID: "hy4-preview", Label: "Hy4 preview", ContextWindow: 1_024_000}, {ID: "hy3", Label: "Hy3", ContextWindow: 256_000},
 	}
 }
 func (p *Provider) SmallModel() (string, string) { return "glm-5.3-flash", "" }

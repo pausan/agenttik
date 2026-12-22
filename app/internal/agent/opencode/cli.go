@@ -127,6 +127,7 @@ func (p *Provider) runCLI(ctx context.Context, req agent.TurnRequest) (<-chan ag
 				total.CacheWriteTokens += part.Tokens.Cache.Write
 				total.CostUSD += part.Cost
 				total.ContextTokens = part.Tokens.Input + part.Tokens.Cache.Read + part.Tokens.Cache.Write
+				emit(agent.Event{Type: agent.EventUsage, Usage: &agent.Usage{ContextTokens: total.ContextTokens}})
 				finished = part.Reason == "stop"
 			case "error":
 				failed = true

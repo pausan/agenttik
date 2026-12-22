@@ -51,6 +51,7 @@ type assistantUsage struct {
 	OutputTokens     int64                    `json:"outputTokens"`
 	CacheReadTokens  int64                    `json:"cacheReadTokens"`
 	CacheWriteTokens int64                    `json:"cacheWriteTokens"`
+	ParentToolCallID string                   `json:"parentToolCallId"` // set on a subagent's request
 	CopilotUsage     copilotUsage             `json:"copilotUsage"`
 	QuotaSnapshots   map[string]quotaSnapshot `json:"quotaSnapshots"`
 }

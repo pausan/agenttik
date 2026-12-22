@@ -16,5 +16,6 @@ test("Settings offers Log out only inside the mobile app", async ({ page }) => {
   const logout = page.waitForRequest((request) => new URL(request.url()).pathname === "/__auth/logout");
   await dialog.getByRole("button", { name: "Log out", exact: true }).click();
   await logout;
-  await expect.poll(() => page.evaluate(() => window.sent)).toEqual(["disconnect"]);
+  // The page also tells the app the server's addresses as it loads.
+  await expect.poll(() => page.evaluate(() => window.sent.filter((m) => !m.startsWith("addresses:")))).toEqual(["disconnect"]);
 });

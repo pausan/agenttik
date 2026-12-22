@@ -320,3 +320,70 @@ test("terminal scrollback returns to the saved line after switching tabs", async
   await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBe(offset);
   await expect.poll(() => pane(page).innerText()).toBe(screen);
 });
+
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  test("the key row sends arrows, Esc and Tab, and Ctrl applies to the next typed key", async ({ page }) => {
+    const root = await mkdtemp(join(tmpdir(), "agenttik-terminal-keys-"));
+    try {
+      await addProject(page, root);
+      await openProject(page, root);
+      await newTask(page);
+      await newTerminal(page).click();
+      await run(page, "printf 'keys-%s\\n' ready");
+      await expectScreen(page, "keys-ready");
+
+      const inputs = [];
+      page.on("request", request => {
+        if (/\/api\/terminals\/[^/]+\/input$/.test(request.url())) {
+          inputs.push(request.postDataBuffer().toString());
+        }
+      });
+      const key = (name) => page.getByRole("button", { name, exact: true });
+      const screen = pane(page).locator(".xterm-helper-textarea");
+
+      for (const name of ["Up", "Left", "Esc", "Tab", "|"]) await key(name).tap();
+      await expect.poll(() => inputs.join("")).toBe("\x1b[A\x1b[D\x1b\t|");
+      // The terminal keeps the keyboard, so the phone's keyboard stays open.
+      await expect(screen).toBeFocused();
+
+      // Once: the next key only. Ctrl+Left is a word jump, not a plain arrow.
+      inputs.length = 0;
+      await key("Ctrl").tap();
+      await expect(key("Ctrl")).toHaveAttribute("aria-pressed", "true");
+      await page.keyboard.type("u");
+      await expect(key("Ctrl")).toHaveAttribute("aria-pressed", "false");
+      await page.keyboard.type("u");
+      await key("Ctrl").tap();
+      await key("Left").tap();
+      await expect.poll(() => inputs.join("")).toBe("\x15u\x1b[1;5D");
+
+      // Locked: stays held until tapped again.
+      inputs.length = 0;
+      await key("Ctrl").tap();
+      await key("Ctrl").tap();
+      await page.keyboard.type("a");
+      await page.keyboard.type("e");
+      await key("Ctrl").tap();
+      await page.keyboard.type("x");
+      await expect.poll(() => inputs.join("")).toBe("\x01\x05x");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("the key row is not drawn without a touch screen", async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), "agenttik-terminal-nokeys-"));
+  try {
+    await addProject(page, root);
+    await openProject(page, root);
+    await newTask(page);
+    await newTerminal(page).click();
+    await expect(pane(page)).toBeVisible();
+    await expect(page.locator(".terminal-keys")).toHaveCount(0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

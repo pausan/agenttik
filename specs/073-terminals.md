@@ -62,6 +62,31 @@ Clipboard access failures use the app's error notification.
 `Ctrl+Shift+C` copies and `Ctrl+Shift+V` pastes. Native keyboard copy/paste
 continues to work; `Ctrl+C` still goes to the shell to interrupt a command.
 
+## Touch keys
+
+A phone keyboard has no Esc, Ctrl, Tab or arrows, so on a touch screen
+(`pointer: coarse`) the terminal has a row of keys under it: `Esc` `Tab`
+`Ctrl` `Alt` `←` `↑` `↓` `→` `|` `~` `/` `-`. The app's height follows the
+visual viewport ([055](055-mobile-layout.md)), so the row sits just above the
+on-screen keyboard. Without a touch screen it is not drawn. Each key is at least
+as wide as its label, and the symbols are narrower than the rest so that the
+whole row fits a 360px phone; a narrower one scrolls it sideways.
+
+- **Ctrl and Alt are sticky.** A tap arms one for the next key, from the row or
+  from the phone's keyboard, then it lets go. A second tap locks it until a
+  third. Ctrl turns a typed letter or `@[\]^_` into its control code, space
+  into NUL and `?` into DEL; Alt prefixes ESC. Only the first character of a
+  typed chunk takes them. Input that starts with ESC — an arrow, or the
+  emulator answering a query — neither takes nor uses up a held modifier.
+- **Arrows follow the cursor-key mode.** They send `ESC O A` when the program
+  has switched to application cursor keys (vim, less) and `ESC [ A`
+  otherwise. With Ctrl or Alt held they send xterm's modified form,
+  `ESC [ 1 ; 5 D` for Ctrl+←.
+- **The keys never take focus.** They cancel `pointerdown` and `mousedown`, so
+  the terminal keeps the keyboard and the phone's keyboard stays open.
+- Their bytes go through `term.input`, like typing, so the view scrolls to the
+  prompt. The key → bytes mapping is in `web/src/terminal-keys.js`.
+
 ## The shell
 
 `$SHELL`, or the first of `/bin/bash` and `/bin/sh` that exists; on Windows the

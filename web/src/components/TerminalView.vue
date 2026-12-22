@@ -16,6 +16,8 @@ import { terminalOutput } from "../terminal-output";
 import { S, closeTab, copyText, fail, hit } from "../store";
 import { rememberTabScroll, tabScroll } from "../tab-scroll";
 import { colorPreference } from "../color-mode";
+import { KEYS, keyBytes, modify, nextModifier } from "../terminal-keys";
+import { isTouch } from "../ui";
 
 const props = defineProps({ tab: { type: Object, required: true } });
 
@@ -27,6 +29,62 @@ let output = null;
 let observer = null;
 let restoreLine = tabScroll(props.tab, "terminal")?.top;
 const selection = ref("");
+
+/* The extra-keys row, on touch screens only: a phone keyboard has no Esc,
+   Ctrl, Tab or arrows. Ctrl and Alt are sticky — "once" applies to the next
+   key, from the row or the phone's keyboard, then lets go; "locked" stays. */
+const touch = isTouch();
+const mods = ref({ ctrl: "off", alt: "off" });
+// Set while a row key's bytes go through the emulator, already modified.
+let rowKey = false;
+
+function held() {
+  return { ctrl: mods.value.ctrl !== "off", alt: mods.value.alt !== "off" };
+}
+
+function release() {
+  const m = mods.value;
+  if (m.ctrl === "once" || m.alt === "once") {
+    mods.value = { ctrl: m.ctrl === "once" ? "off" : m.ctrl, alt: m.alt === "once" ? "off" : m.alt };
+  }
+}
+
+/* Keyboard input on its way to the shell. A sequence (ESC first) is an arrow
+   or the emulator answering a query, so it neither takes nor uses up a held
+   modifier. */
+function typed(data) {
+  if (rowKey || data[0] === "\x1b") return data;
+  const h = held();
+  if (!h.ctrl && !h.alt) return data;
+  release();
+  return modify(data, h);
+}
+
+function press(key) {
+  term?.focus();
+  if (!term) return;
+  if (key.modifier) {
+    mods.value = { ...mods.value, [key.id]: nextModifier(mods.value[key.id]) };
+    return;
+  }
+  const bytes = keyBytes(key.id, { ...held(), appCursor: term.modes.applicationCursorKeysMode });
+  release();
+  // Through the emulator rather than straight to the wire, so it scrolls to
+  // the prompt as typing does. onData fires synchronously.
+  rowKey = true;
+  try {
+    term.input(bytes, true);
+  } finally {
+    rowKey = false;
+  }
+}
+
+function keyClass(key) {
+  const state = key.modifier ? mods.value[key.id] : "off";
+  if (state === "locked") return "bg-primary text-inverted";
+  if (state === "once") return "bg-primary/20 text-primary";
+  return "text-default active:bg-elevated";
+}
 
 function copy() {
   const text = term?.getSelection();
@@ -115,7 +173,7 @@ onMounted(() => {
   });
   term.onSelectionChange(() => { selection.value = term.getSelection(); });
 
-  output = terminalOutput(term, data => sendTerminalInput(props.tab.terminalID, data), () => {
+  output = terminalOutput(term, data => sendTerminalInput(props.tab.terminalID, typed(data)), () => {
     if (restoreLine === undefined) return;
     term.scrollToLine(restoreLine);
     restoreLine = undefined;
@@ -162,11 +220,33 @@ onBeforeUnmount(() => {
 <template>
   <!-- The emulator measures itself against this element, so it owns the whole
        pane and the padding is inside it rather than around it. -->
-  <UContextMenu :items="menu" :content="{ onCloseAutoFocus: restoreFocus }">
-    <div class="terminal-pane min-h-0 flex-1 overflow-hidden bg-default p-2">
-      <div ref="host" class="size-full" />
+  <div class="flex min-h-0 flex-1 flex-col">
+    <UContextMenu :items="menu" :content="{ onCloseAutoFocus: restoreFocus }">
+      <div class="terminal-pane min-h-0 flex-1 overflow-hidden bg-default p-2">
+        <div ref="host" class="size-full" />
+      </div>
+    </UContextMenu>
+    <!-- Buttons must not take focus: the phone keyboard closes when the
+         terminal loses it. The symbols are narrower than the rest so that the
+         whole row fits a 360px phone. -->
+    <div v-if="touch" class="terminal-keys flex shrink-0 gap-0.5 overflow-x-auto border-t border-default bg-default px-1 py-1">
+      <button
+        v-for="key in KEYS"
+        :key="key.id"
+        type="button"
+        tabindex="-1"
+        :aria-label="key.name ?? key.label"
+        :aria-pressed="key.modifier ? mods[key.id] !== 'off' : undefined"
+        class="h-9 shrink-0 grow rounded-md px-1 font-mono text-sm select-none"
+        :class="[key.id.length === 1 ? 'min-w-4.5' : 'min-w-7', keyClass(key)]"
+        @pointerdown.prevent
+        @mousedown.prevent
+        @click="press(key)"
+      >
+        {{ key.label }}
+      </button>
     </div>
-  </UContextMenu>
+  </div>
 </template>
 
 <style>

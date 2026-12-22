@@ -229,7 +229,7 @@ test("real Ctrl+V pastes a clipboard image into the prompt", async ({ page, cont
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
     await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
   });
-  await page.getByPlaceholder("Ask the agent…").press("Control+v");
+  await page.getByPlaceholder("Ask the agent…").press("ControlOrMeta+v");
   await expect(page.locator(".prompt-bar").getByRole("img", { name: "Attached image 1" })).toBeVisible();
 });
 

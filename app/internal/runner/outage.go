@@ -49,11 +49,18 @@ func retryAt(now, resetAt time.Time, retries int64, atCapacity bool) time.Time {
 	return soonest
 }
 
-// holdForOutage puts a prompt back in the queue when its turn failed because
-// the provider was away, and reports whether it did. A failure that is the
-// request's own fault is not one of these and is left to be reported. taken
-// is the prompt's message when it is a follow-up the turn had started on: it
-// leaves the transcript as it goes back, 0 for the turn's own prompt.
+// turnInput is a prompt a turn is answering. message is a follow-up's message
+// in the transcript, 0 for the turn's own prompt.
+type turnInput struct {
+	prompt  store.QueuedMessage
+	message int64
+}
+
+// holdForOutage puts the prompts a failed reply was answering, oldest first,
+// back in the queue when the provider was away, and reports whether it did. A
+// failure that is the request's own fault is not one of these and is left to
+// be reported. A follow-up leaves the transcript as it goes back. All wait for
+// the same retry and keep their place in the queue, so they run in order.
 //
 // produced says whether the turn got anywhere first. An attempt that produced
 // nothing is erased — otherwise a provider that is down for an afternoon
@@ -62,16 +69,23 @@ func retryAt(now, resetAt time.Time, retries int64, atCapacity bool) time.Time {
 // work that never happened. An attempt that did produce something is kept and
 // closed as the failure it was: whatever it did to the project is real, and
 // the retry reads in the transcript as the second try it is.
-func (r *Runner) holdForOutage(sess *store.Session, queued store.QueuedMessage, taken int64, turn *store.Turn, failure string, produced bool) bool {
+func (r *Runner) holdForOutage(sess *store.Session, interrupted []turnInput, turn *store.Turn, failure string, produced bool) bool {
 	away, resetAt := agent.Outage(failure)
 	if !away {
 		return false
 	}
-	at := retryAt(time.Now(), resetAt, queued.RetryCount, agent.AtCapacity(failure))
-	if _, err := r.store.RequeueTaken(queued, at.UnixMilli(), failure, taken); err != nil {
-		// The prompt could not be put anywhere safe, so it is reported as the
-		// failure it is rather than quietly dropped.
-		return false
+	at := retryAt(time.Now(), resetAt, interrupted[0].prompt.RetryCount, agent.AtCapacity(failure))
+	for i, in := range interrupted {
+		if _, err := r.store.RequeueTaken(in.prompt, at.UnixMilli(), failure, in.message); err != nil {
+			// The prompt could not be put anywhere safe, so it is reported as the
+			// failure it is rather than quietly dropped.
+			if i == 0 {
+				return false
+			}
+			// The retry is booked, so this one is left unprocessed instead,
+			// out of the turn before it can be discarded.
+			_, _ = r.store.DetachMessage(in.message)
+		}
 	}
 	if produced {
 		turn.Status, turn.Error = "error", failure

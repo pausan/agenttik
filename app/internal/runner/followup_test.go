@@ -261,6 +261,60 @@ func TestOutageRetriesTheFollowUpItInterrupted(t *testing.T) {
 	}
 }
 
+// Prompts written during a reply are answered together, so an outage there
+// interrupts them all. Each goes back to the queue, in the order they were
+// sent and ahead of what was queued after them, whether or not the turn
+// produced anything: a turn that did not is erased, and must not take them
+// with it.
+func TestOutageRequeuesEveryPromptAnsweredTogether(t *testing.T) {
+	for _, produced := range []bool{true, false} {
+		t.Run(fmt.Sprintf("produced=%v", produced), func(t *testing.T) {
+			p := newOpenProvider()
+			r, st, sess := setup(t, p)
+			if _, err := r.Send(sess.ID, "build"); err != nil {
+				t.Fatal(err)
+			}
+			if produced {
+				p.events <- agent.Event{Type: agent.EventText, Text: "Build started."}
+			}
+			p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()}
+			waitFor(t, func() bool { return r.AcceptsPrompts(sess.ID) }, "the turn to take prompts")
+			for _, prompt := range []string{"two", "three"} {
+				if _, err := r.Send(sess.ID, prompt); err != nil {
+					t.Fatal(err)
+				}
+				<-p.prompts
+			}
+			time.Sleep(2 * time.Millisecond) // the queue orders by millisecond
+			if _, err := r.Enqueue(sess.ID, "four"); err != nil {
+				t.Fatal(err)
+			}
+			p.events <- agent.Event{Type: agent.EventFollowUp}
+			p.events <- agent.Event{Type: agent.EventFollowUp}
+			p.events <- agent.Event{Type: agent.EventError, Text: capacityFailure}
+			close(p.events)
+			waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
+
+			queued, err := st.ListQueuedMessages(sess.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var order []string
+			for _, q := range queued {
+				order = append(order, fmt.Sprintf("%s:%v", q.Prompt, q.RetryAt != 0))
+			}
+			if want := "[two:true three:true four:false]"; fmt.Sprint(order) != want {
+				t.Fatalf("queue = %v, want %s", order, want)
+			}
+			for _, m := range mustMessages(t, st, sess.ID) {
+				if m.Content == "two" || m.Content == "three" {
+					t.Fatalf("requeued prompt still in the transcript: %+v", m)
+				}
+			}
+		})
+	}
+}
+
 // An outage while the agent answers a background task's notification, with
 // no prompt of the user's in flight, retries nothing: everything asked was
 // answered. The turn ends as an error, and a follow-up it had not started on
@@ -666,6 +720,58 @@ func TestFailedReplyInATurnThatGoesOn(t *testing.T) {
 	want := "[user:true assistant:true user:false error:true user:true assistant:true]"
 	if fmt.Sprint(order) != want {
 		t.Fatalf("messages = %v, want %s", order, want)
+	}
+}
+
+// Every prompt a failed reply was answering is left unprocessed, and an open
+// window hears of each.
+func TestFailedReplyLeavesEveryPromptItAnsweredUnprocessed(t *testing.T) {
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	events, cancel := r.Hub().Subscribe(sess.ID)
+	defer cancel()
+	if _, err := r.Send(sess.ID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	p.events <- agent.Event{Type: agent.EventText, Text: "Build started."}
+	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()}
+	waitFor(t, func() bool { return r.AcceptsPrompts(sess.ID) }, "the turn to take prompts")
+	for _, prompt := range []string{"two", "three"} {
+		if _, err := r.Send(sess.ID, prompt); err != nil {
+			t.Fatal(err)
+		}
+		<-p.prompts
+	}
+	p.events <- agent.Event{Type: agent.EventFollowUp}
+	p.events <- agent.Event{Type: agent.EventFollowUp}
+	p.events <- agent.Event{Type: agent.EventError, Text: capacityFailure}
+	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()} // tasks still run
+	p.events <- agent.Event{Type: agent.EventText, Text: "All good, build done."}
+	p.events <- agent.Event{Type: agent.EventDone}
+	close(p.events)
+
+	var told []string
+	for ev := range events {
+		if ev.Event.Type != agent.EventDone {
+			continue
+		}
+		if ev.Stats != nil {
+			break
+		}
+		if ev.Message != nil {
+			told = append(told, fmt.Sprintf("%s:%v:%v", ev.Message.Content, ev.Message.TurnID, ev.AcceptsPrompts))
+		}
+	}
+	if want := "[two:0:true three:0:true]"; fmt.Sprint(told) != want {
+		t.Errorf("done events carried %v, want %s", told, want)
+	}
+	for _, prompt := range []string{"two", "three"} {
+		if m := lastUser(t, st, sess.ID, prompt); m.TurnID != 0 {
+			t.Errorf("%q still reads as answered: %+v", prompt, m)
+		}
+	}
+	if queued, _ := st.ListQueuedMessages(sess.ID); len(queued) != 0 {
+		t.Errorf("queue = %+v", queued)
 	}
 }
 

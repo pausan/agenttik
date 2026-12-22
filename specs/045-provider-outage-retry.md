@@ -41,14 +41,16 @@ notifications. Only a failure in the reply that ends the turn is the turn's.
 An outage there puts back the input it interrupted — the turn's prompt, or
 the follow-up being answered, which leaves the transcript in the same
 transaction — and never one already answered, which would relaunch work it
-had done. One that arrives while the agent answers a notification, or
+had done. Follow-ups answered together go back together: all wait for the
+same retry, keep the time they were accepted, and so run in the order they
+were sent. One that arrives while the agent answers a notification, or
 between replies, interrupts no input of the user's: nothing goes back, and the
 turn ends as an error. Follow-ups accepted and not started on wait behind the
 retry when there is one, and are left unprocessed when there is not.
 
 A reply can also fail while background tasks keep its turn open, and the turn
-goes on. That failure is the reply's: its error row stays, a follow-up it
-interrupted is left unprocessed where it stands, for the user to send again,
+goes on. That failure is the reply's: its error row stays, the follow-ups it
+interrupted are left unprocessed where they stand, for the user to send again,
 and nothing is retried by itself. The turn then ends as its last reply does.
 
 ## The wait

@@ -986,3 +986,25 @@ func TestKeepingAPromptDoesNotWaitForTheDispatchLock(t *testing.T) {
 		t.Fatal("Send holds the transfer lock while it waits for the dispatch lock")
 	}
 }
+
+// A resumed turn answers old notifications first. An outage that hits while it
+// answers its own prompt after that must still hold the prompt for retry.
+func TestOutageAfterANotificationReplyRequeuesThePrompt(t *testing.T) {
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	if _, err := r.Send(sess.ID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	p.events <- agent.Event{Type: agent.EventText, Text: "noted"}
+	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()}
+	p.events <- agent.Event{Type: agent.EventPromptTaken}
+	p.events <- agent.Event{Type: agent.EventError, Text: "API Error: 529 overloaded"}
+	p.events <- agent.Event{Type: agent.EventDone}
+	close(p.events)
+	waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
+	queued, _ := st.ListQueuedMessages(sess.ID)
+	got, _ := st.GetSession(sess.ID)
+	if len(queued) != 1 || queued[0].Prompt != "build" || got.Status != store.StatusWaiting {
+		t.Fatalf("queue %+v, status %s; want the prompt held for retry", queued, got.Status)
+	}
+}

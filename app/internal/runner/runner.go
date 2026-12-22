@@ -1454,6 +1454,11 @@ func (r *Runner) consume(sess *store.Session, turn *store.Turn, queued store.Que
 			if ev.Approval == nil || !r.withdrawApproval(ev.Approval.ID) {
 				continue
 			}
+		case agent.EventPromptTaken:
+			// The replies before this one answered notifications an earlier
+			// process left behind. This one answers the turn's prompt.
+			inFlight, inFlightMessage = &queued, 0
+			continue
 		case agent.EventFollowUp:
 			open.mu.Lock()
 			if len(open.pending) == 0 {

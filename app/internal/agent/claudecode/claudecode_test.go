@@ -419,7 +419,7 @@ func TestParseTakesFollowUpsWhileTasksRun(t *testing.T) {
 		t.Fatalf("main agent tool call = %+v", got)
 	}
 	// The first prompt's echo is the turn starting, not a follow-up.
-	if got := feed(firstEcho("build it")); len(got) != 0 {
+	if got := feed(firstEcho("build it")); len(got) != 1 || got[0].Type != agent.EventPromptTaken {
 		t.Fatalf("first echo = %+v", got)
 	}
 	done := last(feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1"}]}`,
@@ -844,7 +844,7 @@ func TestOnlyAWrittenFollowUpsEchoIsTaken(t *testing.T) {
 		return got
 	}
 	// The CLI takes the turn's own prompt first, as it always does.
-	if got := feed(firstEcho("build it")); len(got) != 0 {
+	if got := feed(firstEcho("build it")); len(got) != 1 || got[0].Type != agent.EventPromptTaken {
 		t.Fatalf("first echo = %+v", got)
 	}
 	feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1"}]}`)

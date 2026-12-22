@@ -437,8 +437,10 @@ func (p *streamParser) handleLine(line []byte, out chan<- agent.Event) {
 		}
 	case "user":
 		if env.IsReplay {
-			if p.host != nil && p.host.took(env.Message.Content.text()) {
-				out <- agent.Event{Type: agent.EventFollowUp}
+			if p.host != nil {
+				if taken, ok := p.host.took(env.Message.Content.text()); ok {
+					out <- agent.Event{Type: taken}
+				}
 			}
 			return
 		}

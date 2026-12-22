@@ -161,6 +161,9 @@ const (
 	// EventFollowUp says the provider has started answering the next prompt
 	// handed over with FollowUp.Send, in the order they were sent.
 	EventFollowUp EventType = "follow_up"
+	// EventPromptTaken says the provider has started answering the turn's own
+	// prompt. Only a provider that may answer something else first sends it.
+	EventPromptTaken EventType = "prompt_taken"
 )
 
 // FollowUp takes more prompts into a turn that outlives its reply: the reply

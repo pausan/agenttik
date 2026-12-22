@@ -155,7 +155,7 @@ Events consumed from stdout JSONL:
 | `...{"delta":{"type":"thinking_delta"}}` | `thinking` |
 | `{"type":"assistant","message":{"content":[{"type":"tool_use",...}]}}` | `tool_use` |
 | `{"type":"user","message":{"content":[{"type":"tool_result",...}]}}` | `tool_result` |
-| `{"type":"user","message":{"content":"..."},"isReplay":true}` | `follow_up` when its text is the oldest follow-up still waiting |
+| `{"type":"user","message":{"content":"..."},"isReplay":true}` | `prompt_taken` when its text is the turn's own prompt, `follow_up` when it is the oldest follow-up still waiting |
 | `{"type":"control_request","request":{"subtype":"can_use_tool",...}}` | `approval` |
 | `{"type":"control_cancel_request",...}` | `approval_resolved` |
 | `{"type":"system","subtype":"background_tasks_changed","tasks":[...]}` | `background` states for tasks that started or ended |
@@ -172,8 +172,10 @@ while it replies, and each input gets its own `init` … `result`.
 `--replay-user-messages` echoes every prompt as the CLI starts on it. The host
 keeps every prompt it wrote, the turn's own first, oldest first, as written; an
 echo whose text is the oldest one takes it off the list, and becomes
-`follow_up` unless it is the turn's own prompt, whose echo only means the turn
-has started. Any other echo changes nothing: one the CLI adds, for instance.
+`follow_up`, or `prompt_taken` for the turn's own prompt. The runner keeps
+`prompt_taken` to itself: from there on a provider outage interrupts that
+prompt, not a notification's reply, and puts it back in the queue
+([045](045-provider-outage-retry.md)). Any other echo changes nothing: one the CLI adds, for instance.
 One that arrives while a prompt waits is logged, with sizes only, since a CLI
 that changed how it echoes would leave every prompt untaken and its turn open
 until Stop. A multi-line follow-up with an attached image, whose reference

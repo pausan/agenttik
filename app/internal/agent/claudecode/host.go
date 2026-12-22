@@ -125,11 +125,11 @@ func (h *host) disarm() {
 // follow-up was taken, which the turn's own prompt is not: its echo only
 // means the CLI has started on the turn. Any other echo, one the CLI adds
 // for itself, changes nothing.
-func (h *host) took(echo string) bool {
+func (h *host) took(echo string) (agent.EventType, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.waiting) == 0 {
-		return false
+		return "", false
 	}
 	if strings.TrimSpace(h.waiting[0]) != strings.TrimSpace(echo) {
 		// Logged because a CLI that changed how it echoes prompts would leave
@@ -137,16 +137,16 @@ func (h *host) took(echo string) bool {
 		// prompts are the user's.
 		log.Printf("claudecode: an echo of %d bytes is not the oldest prompt waiting (%d bytes, %d waiting)",
 			len(echo), len(h.waiting[0]), len(h.waiting))
-		return false
+		return "", false
 	}
 	h.waiting = h.waiting[1:]
 	if h.first {
 		// The turn's own prompt. Taking it is what lets stdin close later;
 		// it is not a follow-up the agent is starting on.
 		h.first = false
-		return false
+		return agent.EventPromptTaken, true
 	}
-	return true
+	return agent.EventFollowUp, true
 }
 
 // Sent with each task prompt, including resumes. CLI system-prompt snapshots

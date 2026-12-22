@@ -1,4 +1,5 @@
 import {
+  REPO_NAME,
   addProject,
   expect,
   inspector,
@@ -33,7 +34,7 @@ test("clicking a file opens it as a closable tab beside the first one", async ({
   // The first tab cannot be closed; this one can.
   await page.getByRole("tab", { name: /go\.mod/ }).getByText("×").click();
   await expect(page.getByRole("tab", { name: /go\.mod/ })).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "agenttik" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: REPO_NAME })).toBeVisible();
 });
 
 test("a task's inspector keeps workspace panes and puts Stats in its header", async ({ page }) => {

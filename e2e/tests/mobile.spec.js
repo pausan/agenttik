@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { expect, modelButton, REPO, test } from "../fixtures.js";
+import { expect, modelButton, REPO, REPO_NAME, test } from "../fixtures.js";
 
 // Use the real server and fake provider. Project creation and every action
 // under test go through the same API and controls as a remote phone.
@@ -22,7 +22,7 @@ const prompt = (page) => page.getByPlaceholder("Ask the agent…");
 
 async function selectProject(page, name) {
   await projectsButton(page).tap();
-  await projectDrawer(page).getByRole("button", { name: new RegExp("^" + name) }).tap();
+  await projectDrawer(page).getByRole("button", { name: new RegExp("^" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).tap();
   await expect(projectDrawer(page)).toBeHidden();
   await expect(page.locator("main").getByRole("heading", { name, exact: true })).toBeVisible();
 }
@@ -212,7 +212,7 @@ test.describe("phone", () => {
     await field.fill(REPO);
     await add.getByRole("button", { name: "Add project", exact: true }).tap();
     await expect(add).toBeHidden();
-    await selectProject(page, "agenttik");
+    await selectProject(page, REPO_NAME);
     await projectsButton(page).tap();
     await projectDrawer(page).getByRole("button", { name: "Settings", exact: true }).tap();
     const settings = page.getByRole("dialog", { name: "Settings", exact: true });

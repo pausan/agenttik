@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, constants, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expect, test as base } from "@playwright/test";
@@ -119,6 +119,8 @@ export const inspector = (page) => page.locator("aside").last();
 /* REPO is a real folder with real git status and a real file tree, which is
    what the project panels read. */
 export const REPO = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+/* A project is named after its folder, which in a worktree is not "agenttik". */
+export const REPO_NAME = basename(REPO);
 
 export async function addProject(page, path = REPO) {
   await page.getByRole("button", { name: "Add project" }).click();

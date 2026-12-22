@@ -1,5 +1,6 @@
 import {
   REPO,
+  REPO_NAME,
   addProject,
   expect,
   inspector,
@@ -19,7 +20,7 @@ test("opens with nothing selected", async ({ page }) => {
 
 test("a project appears in the sidebar with its folder underneath", async ({ page }) => {
   await addProject(page);
-  await expect(sidebar(page).getByText("agenttik", { exact: true })).toHaveCount(1);
+  await expect(sidebar(page).getByText(REPO_NAME, { exact: true })).toHaveCount(1);
   await expect(sidebar(page).getByText(REPO)).toBeVisible();
   await expect(sidebar(page).getByRole("button", { name: "Git repository" })).toHaveCount(0);
 });
@@ -160,8 +161,8 @@ test("opening a project puts its panes on the right and Tree on the left", async
   await addProject(page);
   await openProject(page);
 
-  await expect(page.getByRole("tab", { name: "agenttik" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "agenttik" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: REPO_NAME })).toBeVisible();
+  await expect(page.getByRole("heading", { name: REPO_NAME })).toBeVisible();
   await expect(page.getByText("No open tasks in this project.")).toBeVisible();
 
   for (const pane of ["Project Options", "Changed", "Commits"]) {

@@ -1,6 +1,7 @@
 import {
   FAKE_MODEL,
   REPO,
+  REPO_NAME,
   addProject,
   expect,
   modelButton,
@@ -533,10 +534,10 @@ test("Ctrl+W closes the active tab, falling back to the project when a task clos
 
   await page.keyboard.press("Control+w");
   await expect(page.getByPlaceholder("Ask the agent…")).toBeHidden();
-  await expect(page.getByRole("heading", { name: "agenttik" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: REPO_NAME })).toBeVisible();
 
   await page.keyboard.press("Control+w");
-  await expect(page.getByRole("heading", { name: "agenttik" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: REPO_NAME })).toHaveCount(0);
   await expect(page.getByText("Pick a task, or a project to start one.")).toBeVisible();
 });
 

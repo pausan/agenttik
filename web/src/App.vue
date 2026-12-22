@@ -55,7 +55,12 @@ watch(tour, (value) => saveTour(storage, value), { deep: true });
 
 const expanded = ref(false);
 provide("expanded", expanded);
-watch([() => S.activeTab, () => S.activeProjectID], () => { expanded.value = false; });
+watch([() => S.activeTab, () => S.activeProjectID], () => {
+  // The next image of a folder takes the place of the last, expanded or not.
+  if (S.stepped?.id === S.activeTab) return;
+  S.stepped = null;
+  expanded.value = false;
+});
 
 const addProject = ref(false);
 // The add-project dialog can keep a clone going after it is minimized, so it

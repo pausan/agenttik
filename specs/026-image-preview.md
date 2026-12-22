@@ -62,6 +62,27 @@ the chords. Two pictures of different sizes have no common spot to keep
 aligned, so they stay fitted with no zoom controls. An added or deleted image
 shows one side, and that side zooms as a preview does.
 
+**A preview steps through the images of its folder.** `ImageSteps` puts an
+arrow at each side of the picture while the pointer is over it, and always on a
+touch screen. `←` and `→` do the same from anywhere but a text field, a zoomed
+picture included. Pointing at an arrow shows a thumbnail and the name of the
+image it leads to; the thumbnail is read only then. `3 / 5` beside the zoom is
+the place in the folder. There is no wrapping: the first and last image have
+one arrow, and a lone image has none. SVGs and raster images step alike.
+
+`imageNeighbours` in `image-steps.js` reads the folder off the Tree's listing,
+in the Tree's order, so there is no request for it. Subfolders do not count. An
+image outside the project or opened from a commit is not in that listing and
+has no arrows; neither do Diff and Hex.
+
+A step opens the image as a click in the Tree would, in the
+[temporary tab](016-file-tab-reuse.md) or the tab it already has, always on
+Preview. `S.stepped` names the step while its tab is in front: an expanded
+window stays expanded for it, where any other change of tab restores the
+window, and a Tree selection on the old image moves to the new one with its
+focus. On the Tree row of the image on show, `←` and `→` step instead of
+moving through the Tree.
+
 `GET /api/projects/:id/raw?path=&rev=` serves the bytes. `rev` is optional and
 reads the file from a revision instead of the working tree — that is what the
 baseline side of a diff asks for. A side that does not exist is a plain 404 and

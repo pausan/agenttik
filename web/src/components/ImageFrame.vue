@@ -259,6 +259,7 @@ onUnmounted(() => {
           <UIcon name="i-lucide-plus" class="block size-3.5" />
         </button>
       </span>
+      <slot />
     </div>
   </div>
 </template>

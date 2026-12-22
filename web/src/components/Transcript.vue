@@ -16,7 +16,7 @@ import {
   updateQueuedPrompt,
 } from "../store";
 import { turnSummaries } from "../api";
-import { otherChoice, runningTaskCount, waitingLabel } from "../background-tasks";
+import { durationLabel, otherChoice, runningTaskCount, waitingLabel } from "../background-tasks";
 import { messageTime } from "../message-time";
 import { tabScroll, vTabScroll } from "../tab-scroll";
 import ApprovalCard from "./ApprovalCard.vue";
@@ -279,7 +279,7 @@ function waitLabel(since) {
   return clockLabel(secs);
 }
 
-const clockLabel = (secs) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+const clockLabel = (secs) => (secs < 60 ? `0:${String(secs).padStart(2, "0")}` : durationLabel(secs));
 
 /* A prompt held back because the provider it needs was away says so where it
    waits: what failed, and how long until the next attempt. That countdown is

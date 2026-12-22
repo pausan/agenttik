@@ -15,22 +15,29 @@ const capacityFailure = "Selected model is at capacity. Please try a different m
 func TestRetryAt(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
-		name     string
-		retries  int64
-		capacity bool
-		reset    time.Duration
-		want     time.Duration
+		name    string
+		retries int64
+		kind    agent.OutageKind
+		reset   time.Duration // 0 for none named
+		want    time.Duration
 	}{
-		{"first outage", 0, false, 0, time.Minute},
-		{"repeated outage", 1, false, 0, 2 * time.Minute},
-		{"capped outage", 100, false, 0, 15 * time.Minute},
-		{"first capacity refusal", 0, true, 0, 30 * time.Second},
-		{"repeated capacity refusal", 100, true, 0, 30 * time.Second},
-		{"allowance reset", 0, false, time.Hour, time.Hour},
-		{"capacity reset", 100, true, time.Hour, time.Hour},
+		{"first outage", 0, agent.Unavailable, 0, time.Minute},
+		{"repeated outage", 1, agent.Unavailable, 0, 2 * time.Minute},
+		{"capped outage", 100, agent.Unavailable, 0, 15 * time.Minute},
+		{"no connection", 0, agent.Unreachable, 0, time.Minute},
+		{"still no connection", 100, agent.Unreachable, 0, time.Minute},
+		{"first capacity refusal", 0, agent.AtCapacity, 0, 30 * time.Second},
+		{"repeated capacity refusal", 100, agent.AtCapacity, 0, 30 * time.Second},
+		{"allowance reset", 0, agent.SessionLimit, time.Hour, time.Hour + time.Minute},
+		{"allowance reset gone by", 0, agent.SessionLimit, -time.Hour, time.Minute},
+		{"allowance with no reset", 1, agent.SessionLimit, 0, 2 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := retryAt(now, now.Add(tc.reset), tc.retries, tc.capacity); !got.Equal(now.Add(tc.want)) {
+			var reset time.Time
+			if tc.reset != 0 {
+				reset = now.Add(tc.reset)
+			}
+			if got := retryAt(now, reset, tc.retries, tc.kind); !got.Equal(now.Add(tc.want)) {
 				t.Fatalf("retry in %v, want %v", got.Sub(now), tc.want)
 			}
 		})
@@ -78,6 +85,7 @@ func TestCapacityWaitAndRecovery(t *testing.T) {
 			r, st, sess := setup(t, fp)
 			t.Cleanup(r.Shutdown)
 			started := time.Now()
+			sent := "original prompt"
 			_, err := r.Send(sess.ID, "original prompt")
 			if err != nil && !errors.Is(err, ErrProviderAway) {
 				t.Fatal(err)
@@ -96,7 +104,11 @@ func TestCapacityWaitAndRecovery(t *testing.T) {
 				}
 				q := queue[0]
 				// Expiring the persisted deadline below also counts as a requeue.
-				if q.Prompt != "original prompt" || q.Model != sess.Model || q.Effort != sess.Effort ||
+				held := sent
+				if fp.partial {
+					held = store.ResumePrompt
+				}
+				if q.Prompt != held || q.Model != sess.Model || q.Effort != sess.Effort ||
 					q.RetryError != capacityFailure || q.RetryCount != 2*attempt-1 {
 					t.Fatalf("held prompt = %+v", q)
 				}
@@ -105,9 +117,10 @@ func TestCapacityWaitAndRecovery(t *testing.T) {
 					t.Fatalf("capacity deadline = %v", time.UnixMilli(q.RetryAt))
 				}
 				request := <-fp.requests
-				if request.Prompt != "original prompt" || request.Model != sess.Model || request.Effort != sess.Effort {
+				if request.Prompt != sent || request.Model != sess.Model || request.Effort != sess.Effort {
 					t.Fatalf("request = %+v", request)
 				}
+				sent = held
 				if attempt == 1 {
 					if _, err := r.Enqueue(sess.ID, "later prompt"); err != nil {
 						t.Fatal(err)
@@ -131,16 +144,12 @@ func TestCapacityWaitAndRecovery(t *testing.T) {
 				}
 				// Simulate the persisted deadline becoming due, then invoke the
 				// same scheduler used by the retry clock. No user send is needed.
-				// The lock keeps the dispatch Enqueue started from running the
-				// later prompt while the first is out of the queue.
-				lock := r.dispatchLock(sess.ProjectID)
-				lock.Lock()
-				err = st.RemoveQueuedMessage(q.ID)
-				if err == nil {
-					_, err = st.RequeueMessage(q, time.Now().Add(-time.Second).UnixMilli(), capacityFailure)
+				// The new row goes in first: with neither there, a scheduler
+				// still running would start the later prompt.
+				if _, err := st.RequeueMessage(q, time.Now().Add(-time.Second).UnixMilli(), capacityFailure); err != nil {
+					t.Fatal(err)
 				}
-				lock.Unlock()
-				if err != nil {
+				if err := st.RemoveQueuedMessage(q.ID); err != nil {
 					t.Fatal(err)
 				}
 				r.schedule(sess.ProjectID)
@@ -149,7 +158,7 @@ func TestCapacityWaitAndRecovery(t *testing.T) {
 				count, _ := st.QueueCount(sess.ID)
 				return count == 0 && !r.Running(sess.ID)
 			}, "recovered task and follow-up to finish")
-			for _, prompt := range []string{"original prompt", "later prompt"} {
+			for _, prompt := range []string{sent, "later prompt"} {
 				req := <-fp.requests
 				if req.Prompt != prompt || req.Model != sess.Model {
 					t.Fatalf("recovery request = %+v, want %q", req, prompt)

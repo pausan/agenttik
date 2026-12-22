@@ -41,11 +41,11 @@ speech:
 
 ## ui: compile the Vue UI into web/dist, which the binary embeds (needs node)
 ui:
-	cd $(UI) && npm install --no-audit --no-fund && npm run build
+	cd $(UI) && npm install --no-save --no-audit --no-fund && npm run build
 
 ## ui-dev: vite with hot reload on :5173, proxying the API to `make run-web`
 ui-dev:
-	cd $(UI) && npm install --no-audit --no-fund && npm run dev
+	cd $(UI) && npm install --no-save --no-audit --no-fund && npm run dev
 
 ## vpx: build the embedded screen encoder when missing or its shim changes
 vpx: $(VPX_LIB)
@@ -165,7 +165,7 @@ test-desktop-scrollbars:
 ## chromium into ~/.cache/ms-playwright. Tests with time budgets run after the
 ## rest, one at a time (see e2e/playwright.config.js).
 e2e: build-web
-	cd $(E2E) && npm install --no-audit --no-fund && npx playwright install chromium && \
+	cd $(E2E) && npm install --no-save --no-audit --no-fund && npx playwright install chromium && \
 		{ npx playwright test --project=chromium; status=$$?; npx playwright test --project=timed && exit $$status; }
 
 ## test-startup: hard 1.5-second browser budget against the built web binary.

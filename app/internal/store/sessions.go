@@ -403,6 +403,21 @@ func (s *Store) RequeueTaken(v QueuedMessage, retryAt int64, failure string, tak
 	return &v, nil
 }
 
+// ResumePrompt is what agenttik sends on the user's behalf to pick up work a
+// provider outage cut short. See 045-provider-outage-retry.md.
+const ResumePrompt = "go on"
+
+// DropResumes removes a session's waiting ResumePrompt, if it has one, unless
+// it is row except. It is moot once the conversation has moved on without it.
+func (s *Store) DropResumes(sessionID string, except int64) error {
+	_, err := s.db.Exec(`DELETE FROM queued_messages
+		WHERE session_id = ? AND retry_count > 0 AND prompt = ? AND id <> ?`, sessionID, ResumePrompt, except)
+	if err != nil {
+		return fmt.Errorf("drop resumes: %w", err)
+	}
+	return nil
+}
+
 // NextQueuedMessage returns the oldest prompt only when it is ready to run.
 // A retry holds later prompts in the same task until its wait is over.
 func (s *Store) NextQueuedMessage(sessionID string, now int64) (*QueuedMessage, error) {
@@ -509,7 +524,8 @@ func (s *Store) RemoveQueuedMessage(id int64) error {
 
 // StopQueuedMessages moves waiting prompts into the transcript atomically, so
 // stopping scheduling never discards accepted text. No turn has run for these
-// messages, so they have no turn id.
+// messages, so they have no turn id. A waiting ResumePrompt is dropped: the
+// user never wrote it.
 func (s *Store) StopQueuedMessages(sessionID string) (int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -518,7 +534,7 @@ func (s *Store) StopQueuedMessages(sessionID string) (int64, error) {
 	defer tx.Rollback()
 	_, err = tx.Exec(`INSERT INTO messages (session_id, role, content, created_at)
 		SELECT session_id, ?, prompt, created_at FROM queued_messages
-		WHERE session_id = ?`+queuedOrder, RoleUser, sessionID)
+		WHERE session_id = ? AND NOT (retry_count > 0 AND prompt = ?)`+queuedOrder, RoleUser, sessionID, ResumePrompt)
 	if err != nil {
 		return 0, fmt.Errorf("preserve queued messages: %w", err)
 	}
@@ -623,9 +639,11 @@ func (s *Store) DeleteSession(id string) error {
 }
 
 // ResetRunningSessions clears the running flag left behind by a crash, since
-// no turn survives a restart.
+// no turn survives a restart. A session holding a retry waits for it.
 func (s *Store) ResetRunningSessions() error {
-	_, err := s.db.Exec(`UPDATE sessions SET status = ? WHERE status = ?`, StatusIdle, StatusRunning)
+	_, err := s.db.Exec(`UPDATE sessions SET status = CASE WHEN EXISTS (
+		SELECT 1 FROM queued_messages q WHERE q.session_id = sessions.id AND q.retry_count > 0)
+		THEN ? ELSE ? END WHERE status = ?`, StatusWaiting, StatusIdle, StatusRunning)
 	if err != nil {
 		return fmt.Errorf("reset running sessions: %w", err)
 	}

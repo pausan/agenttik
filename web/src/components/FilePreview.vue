@@ -30,9 +30,10 @@ import { highlight, langOf } from "../highlight";
 import { largeFile } from "../file-editor";
 
 import MarkdownContent from "./MarkdownContent.vue";
-import { fail, htmlPreviewToken, isAudio, isFont, isImage, isPDF, isVideo, rawURL, S } from "../store";
+import { fail, htmlPreviewToken, imageSteps, isAudio, isFont, isImage, isPDF, isVideo, rawURL, S } from "../store";
 import FontPreview from "./FontPreview.vue";
 import ImageFrame from "./ImageFrame.vue";
+import ImageSteps from "./ImageSteps.vue";
 import VideoPreview from "./VideoPreview.vue";
 import CsvPreview from "./CsvPreview.vue";
 import HtmlFrame from "./HtmlFrame.vue";
@@ -98,9 +99,17 @@ const tableURL = computed(() => props.tab.partial ? fileURL.value : "");
     />
   </div>
 
-  <div v-else-if="isSVG || image" class="flex h-full min-h-0 px-5 py-4">
-    <ImageFrame v-if="isSVG" :src="svg" fit zoomable missing="This is not an SVG a browser can draw." @dimensions="emit('dimensions', $event)" />
-    <ImageFrame v-else :src="rawURL(tab)" zoomable @dimensions="emit('dimensions', $event)" />
+  <div v-else-if="isSVG || image" class="group/steps relative flex h-full min-h-0 px-5 py-4">
+    <ImageFrame
+      :src="isSVG ? svg : rawURL(tab)"
+      :fit="isSVG"
+      zoomable
+      :missing="isSVG ? 'This is not an SVG a browser can draw.' : undefined"
+      @dimensions="emit('dimensions', $event)"
+    >
+      <span v-if="imageSteps" title="Images in this folder">{{ imageSteps.position }} / {{ imageSteps.count }}</span>
+    </ImageFrame>
+    <ImageSteps />
   </div>
 
   <FontPreview v-else-if="isFont(tab.path)" :src="rawURL(tab)" />

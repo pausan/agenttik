@@ -56,11 +56,11 @@ Recording replaces a whole binding. `New task` answers to both `Ctrl+N` and
 leaves one chord, and the row's reset brings both back. Saved chords recorded
 as `Meta` by earlier versions are shown and matched as `Cmd` on macOS.
 
-Five kinds of row are shown but not rebindable, marked `fixed` in the registry:
+Six kinds of row are shown but not rebindable, marked `fixed` in the registry:
 the two families (`Alt+1…9`, `Alt+A…H`), the divider arrows, the editing
 conventions the textareas answer to themselves (Tab, undo/redo, Shift+Enter),
-and the browser's own zoom chords an [image preview](026-image-preview.md)
-answers to in the desktop window. A family is one binding standing for nine actions, and an editor
+the arrows that step through images in an [image preview](026-image-preview.md),
+and the browser's own zoom chords it answers to in the desktop window. A family is one binding standing for nine actions, and an editor
 that does not undo with the platform's usual primary modifier is a worse editor.
 
 A chord bound to two actions is not refused — it is labelled, on both rows,

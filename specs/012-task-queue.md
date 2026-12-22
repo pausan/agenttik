@@ -148,8 +148,9 @@ When the runner claims an item, it applies that saved choice immediately before
 starting the turn. A provider change clears the provider-owned thread id; a
 model or effort change within the current provider keeps it.
 
-A prompt whose turn failed because the provider was away goes back in this same
-queue with a clock on it; see [045](045-provider-outage-retry.md).
+A task cut short because the provider was away waits in this same queue with a
+clock on it: its prompt, or "go on" when work had been done. See
+[045](045-provider-outage-retry.md).
 
 ## Pausing a project queue
 

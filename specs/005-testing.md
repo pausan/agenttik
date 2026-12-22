@@ -143,7 +143,7 @@ streamed back word by word:
 |-----------|--------|
 | `@wait <ms>` | pause, cut short the moment Stop cancels the turn |
 | `@tool <name> <input...>` | a tool call and its canned result |
-| `@error <message>` | end the turn in error; a message containing an outage phrase ("rate limit", "connection refused", ...) exercises the retry queue exactly as a real provider's outage would — see [045](045-provider-outage-retry.md) |
+| `@error <message>` | end the turn in error; a message containing an outage phrase ("rate limit", "connection refused", ...) exercises the retry queue exactly as a real provider's outage would; in a turn `@open` keeps open, only the reply fails — see [045](045-provider-outage-retry.md) |
 | `@account` | reply with the login directory the runner resolved for this turn, `system` for the machine's own — the only way a browser test can see which subscription actually ran it ([050](050-subscription-accounts.md)) |
 
 An isolated request is answered differently: instead of reading directives, it

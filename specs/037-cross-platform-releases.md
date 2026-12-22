@@ -6,7 +6,9 @@ uses native runners for Linux amd64 and arm64, macOS arm64, and Windows amd64.
 
 UI builds use Node 22 and `npm ci` with the committed `web/package-lock.json`.
 Keep the lockfile compatible with npm 10, including bundled optional dependencies
-for other platforms. After dependency changes, validate it with
+for other platforms. npm 11 drops some of those entries when it saves, which
+makes `npm ci` fail in CI, so the Makefile installs with `--no-save`: a build
+never rewrites a lockfile. After dependency changes, validate it with
 `npx --yes npm@10.9.8 ci --prefix web` before running the UI build.
 
 The matrix carries the per-platform build flags: the build tags, extra Go

@@ -287,6 +287,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
 
       - name: Test and sync the connect page
         working-directory: mobileapp
@@ -297,6 +298,8 @@ jobs:
 
       # Signed with the runner's debug key, for adb install. Each run has a
       # new key, so a newer APK only installs after removing the old one.
+      # Maven Central answers 429 to busy runners: seven tries, backing off from
+      # one second, wait about a minute for it.
       - name: Build APK
         working-directory: mobileapp/android
         env:
@@ -311,6 +314,8 @@ jobs:
             code=$((code > 0 ? code : 1))
           fi
           ./gradlew assembleRelease --no-daemon \
+            -Dorg.gradle.internal.repository.max.tentatives=7 \
+            -Dorg.gradle.internal.repository.initial.backoff=1000 \
             -PversionName="${VERSION:-${GITHUB_SHA::12}}" -PversionCode="$code"
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/agenttik_${TAG:-${GITHUB_SHA::12}}_android.apk"

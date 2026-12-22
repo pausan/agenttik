@@ -156,7 +156,8 @@ func nextSessionID() string {
 //	@error <message>          end the turn in error; a message containing an
 //	                          outage phrase ("rate limit", "connection
 //	                          refused", ...) exercises the retry queue exactly
-//	                          as a real provider's outage would
+//	                          as a real provider's outage would. In a turn
+//	                          @open keeps open only the reply fails
 //	@account                  reply with the login directory this turn was
 //	                          given, which is the only way a browser test can
 //	                          see which subscription actually ran it
@@ -261,7 +262,7 @@ func (s *script) running() bool {
 }
 
 // reply runs one prompt's directives and streams its text. It reports false
-// when the turn ends here: an error, or Stop.
+// when the turn ends here: an error in a turn nothing keeps open, or Stop.
 func (s *script) reply(ctx context.Context, prompt string) bool {
 	req, events, background := s.req, s.events, s.background
 	var reply []string
@@ -303,7 +304,8 @@ func (s *script) reply(ctx context.Context, prompt string) bool {
 			events <- agent.BackgroundEvent(t)
 		case "error":
 			events <- agent.Event{Type: agent.EventError, Text: strings.TrimSpace(rest)}
-			return false
+			// Only the reply fails while a background task holds the turn open.
+			return s.open && s.running()
 		case "open":
 			s.open = true
 		case "account":

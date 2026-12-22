@@ -265,6 +265,49 @@ test("a provider outage queues the prompt instead of losing it", async ({ page }
   await expect(page.getByText("You", { exact: true })).toHaveCount(0);
 });
 
+test("a task cut short by the 5-hour limit waits to go on, and Stop drops that", async ({ page }) => {
+  await addProject(page);
+  await openProject(page);
+  await newTask(page);
+  await pickModel(page);
+  const reset = new Date(Date.now() + 2 * 3600_000).toLocaleTimeString("en-US",
+    { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+  await sendPrompt(page, `@tool Read half-done\n@error You've hit your 5-hour limit · resets ${reset} (UTC)`);
+
+  const queued = page.getByLabel("Queued prompt", { exact: true });
+  await expect(queued).toContainText("Waiting for Fake");
+  await expect(queued.getByText("go on", { exact: true })).toBeVisible();
+  await expect(queued).toContainText(/retrying in [12]:\d\d:\d\d/);
+  // The work already done stays, with why it stopped.
+  await expect(page.getByText("Read half-done", { exact: true })).toBeVisible();
+  await expect(page.getByText("waiting", { exact: true })).toBeVisible();
+
+  const row = page.locator(".task-row").first();
+  await row.hover();
+  await row.getByRole("button", { name: "Stop task", exact: true }).click();
+  await expect(queued).toHaveCount(0);
+  await expect(page.getByText("go on", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Not processed")).toHaveCount(0);
+});
+
+test("a task waiting on background work is told to go on once the provider is back", async ({ page }) => {
+  test.setTimeout(75_000);
+  await addProject(page);
+  await openProject(page);
+  await newTask(page);
+  await pickModel(page);
+  await sendPrompt(page, "@open\n@background start b1 npm run dev\n@error Selected model is at capacity.");
+
+  const queued = page.getByLabel("Queued prompt", { exact: true });
+  await expect(queued.getByText("go on", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Agent working")).toContainText("Waiting for 1");
+  // Nobody touches it: the clock hands it to the open turn.
+  await expect(queued).toHaveCount(0, { timeout: 55_000 });
+  await expect(page.getByText("go on", { exact: true })).toHaveCount(2); // yours, and the fake's echo
+  await expect(page.getByText("Not processed")).toHaveCount(0);
+  await expect(page.getByLabel("Agent working")).toContainText("Waiting for 1");
+});
+
 test("a model capacity wait holds the project queue until automatic recovery", async ({ page, agenttik }) => {
   test.setTimeout(65_000);
   await addProject(page);

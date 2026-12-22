@@ -1,15 +1,39 @@
-# Retrying a prompt whose provider was away
+# Going on by itself after a provider outage
 
-A turn that fails because the provider is unreachable no longer costs the
-prompt. Three failures are read as one case — no internet under the CLI, a 5xx
-or an overload behind it, a spent subscription allowance in front of it —
-because all three end the same way: the same prompt, unchanged, works again
-later. So the prompt goes back in the queue with a clock on it, the task shows
-as **waiting**, and it starts on its own once the provider answers again.
+A task that stops because its provider is away goes on by itself once the
+provider is back. What continues it waits in the queue with a clock on it, and
+the task shows as **waiting**. It continues in one of two ways:
 
-Nothing else changes. A failure that is the request's own fault — an unknown
-model, a project folder that has moved, a CLI missing from `PATH` — is still
-reported against the turn exactly as before.
+- The agent had done nothing yet for the prompt: the same prompt runs again.
+- It had already worked on it: sending it again would do the work twice, so
+  agenttik sends **go on** (`store.ResumePrompt`) as the user, in the same
+  conversation.
+
+## What counts as an outage
+
+`agent.Outage` reads the failure a provider ends a reply with:
+
+| Kind | Examples | Next try |
+|------|----------|----------|
+| Unreachable | no internet, DNS, connection refused or reset | every minute |
+| Unavailable | 5xx, overloaded, rate limit (429) | after 1 minute, doubling up to 15 |
+| At capacity | "Selected model is at capacity" | every 30 seconds |
+| Session limit | "You've hit your 5-hour limit · resets 1pm (Europe/Madrid)" | a minute after the reset |
+
+Everything else stops the task with its error, as does **Stop**. That includes
+a spent weekly or per-model allowance, spend limits, credits and quotas, a
+rejected login, a certificate error and an unknown model.
+
+Codex says "You've hit your usage limit … try again at 10:55 PM" for either
+allowance. The runner then asks the subscription for its windows
+(`SubscriptionLimits`) and `agent.NameLimit` decides: any spent window longer
+than five hours stops the task, and a spent 5-hour one waits for its own reset.
+When no window reads as spent, or the provider does not answer, a reset within
+five hours is taken for the 5-hour one.
+
+A CLI also exits with an error code after a reply that failed. A bare
+`exit status 1` after a known failure is dropped, and other text on stderr is
+shown without replacing an outage as the reason.
 
 ## What the queue holds
 
@@ -33,50 +57,51 @@ millisecond so reinsertion cannot move one behind a follow-up. The waiting
 timer keeps counting from that moment too: the wait the user is being told
 about started when they sent the prompt, not when the retry was booked.
 
-## Which prompt goes back
+## What continues the task
 
 A turn that waits on background tasks answers several inputs: its own prompt,
 the follow-ups it takes ([083](083-background-tasks.md)), and the tasks'
-notifications. Only a failure in the reply that ends the turn is the turn's.
-An outage there puts back the input it interrupted — the turn's prompt, or
-the follow-up being answered, which leaves the transcript in the same
-transaction — and never one already answered, which would relaunch work it
-had done. One that arrives while the agent answers a notification, or
-between replies, interrupts no input of the user's: nothing goes back, and the
-turn ends as an error. Follow-ups accepted and not started on wait behind the
-retry when there is one, and are left unprocessed when there is not.
+notifications. The runner tracks the one being answered and whether the agent
+has done anything for it since.
 
-A reply can also fail while background tasks keep its turn open, and the turn
-goes on. That failure is the reply's: its error row stays, a follow-up it
-interrupted is left unprocessed where it stands, for the user to send again,
-and nothing is retried by itself. The turn then ends as its last reply does.
+- **The failure ends the turn.** An input nothing was done for goes back as it
+  was; a follow-up leaves the transcript in the same transaction. Otherwise "go
+  on" is queued, also when the agent was answering a notification. Follow-ups
+  accepted and not started on wait behind it. An error that comes after the
+  turn's last reply is out leaves nothing to go on with, and is reported.
+- **The turn stays open**, because background tasks still run. "Go on" is
+  queued straight away. When it is due, the open turn gets it as a follow-up;
+  if the turn has ended by then, it starts the next one. A later reply that
+  works removes it, since the agent is going again. An attempt that got nowhere
+  leaves the transcript with its error row. A follow-up the outage interrupted
+  stays in the turn: the CLI has it in its conversation.
+- **Any other failure** in a turn that stays open is the reply's: its error row
+  stays, a follow-up it interrupted is left unprocessed for the user to send
+  again, and a waiting "go on" is removed.
+
+"Go on" runs on the model, subscription and effort of the turn it continues,
+ahead of the prompts queued meanwhile. A task holds one at most. It is dropped
+when the user sends another prompt, and on Stop, which keeps prompts the user
+wrote but not this one. Quitting the app keeps it.
 
 ## The wait
 
-The request is the probe. A failed one comes back immediately and costs no
-tokens, so re-running the real prompt is both cheaper and more truthful than a
-separate health check that could disagree with the thing it stands for.
+The request is the probe. A failed one costs no tokens, so trying for real is
+both cheaper and more truthful than a separate health check that could disagree
+with the thing it stands for. An attempt without a connection reaches nobody,
+so those never slow down.
 
-Capacity refusals, including Codex's "Selected model is at capacity. Please
-try a different model.", retry after thirty seconds on every failure. The
-fifteen-second queue clock makes the usual interval thirty to forty-five
-seconds when the project is free. The same prompt, model, subscription and
-effort are kept; the app does not choose another model.
+A reset the provider names beats the backoff: a five-hour wait is one attempt.
+It is read from the message, in the time zone it names, plus a minute. A
+session limit without a readable reset backs off like an unavailable service.
 
-For other outages the first retry is a minute out, and each failure doubles the
-wait to a fifteen-minute ceiling — a provider down for an afternoon is tried a
-couple of dozen times rather than three hundred. A reset the provider names beats the
-backoff: Claude Code appends the instant its allowance returns to the message
-(`…usage limit reached|<unix>`), and honouring it turns a five-hour wait into
-one attempt instead of three hundred against a wall.
+Nothing gives up. Both escapes are one click: **Send now** on the bubble tries
+immediately, **Stop** drops the wait and returns the task to idle.
 
-Nothing gives up. Waiting is what was asked for, and both escapes are one
-click: **Send now** on the bubble tries immediately, **Stop** drops the prompt
-and returns the task to idle.
-
-A clock ticks every fifteen seconds, asks which projects hold a prompt whose
-wait is over, and hands each to the ordinary scheduler. The held task gets
-the next automatic turn once its project has no active turns.
+A clock ticks every fifteen seconds and asks which projects hold a prompt whose
+wait is over. An open turn that takes prompts gets it directly. Otherwise the
+ordinary scheduler starts it once the project has no active turns. A paused
+project queue holds both.
 
 ## Keeping the current task first
 
@@ -100,8 +125,7 @@ waiting bubble rather than a prompt and an error per attempt, and the turns the
 task is said to have spent count only work that happened.
 
 An attempt that did get somewhere first is kept and closed as the failure it
-was. Whatever it did to the project is real, and hiding it would be a lie; the
-retry then reads as the second try it is.
+was, and "go on" follows it as a message of the user's.
 
 ## Where it shows
 

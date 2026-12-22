@@ -75,7 +75,7 @@ screen, **session** for the row, the route or the CLI flag.
 | [024](024-instant-prompt-echo.md) | Drawing sent and queued prompts on the keypress |
 | [028](028-scheduled-jobs.md) | Interval and calendar schedules, queued runs, duplicate guards and finish conditions |
 | [033](033-prompt-model-picker.md) | Model picker groups, search and favourites settings shortcut |
-| [045](045-provider-outage-retry.md) | Provider retries that keep the current task first and hold its project queue |
+| [045](045-provider-outage-retry.md) | Going on by itself after a connection failure, an outage or the 5-hour limit, ahead of the project queue |
 | [047](047-project-prompt.md) | The standing prompt a project puts in front of every conversation's first |
 | [101](101-modes.md) | Reusable modes: project links, per-task choice before the first prompt, Claude subagents |
 

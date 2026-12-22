@@ -9,7 +9,8 @@ task waiting out a provider outage to idle
 ([045](045-provider-outage-retry.md)).
 Stopping that waiting task releases the project's queue for other tasks.
 
-Queued prompts move into the saved transcript as user messages, in queue
+A waiting "go on" that agenttik queued itself is dropped. The other
+queued prompts move into the saved transcript as user messages, in queue
 order, in the same database transaction that removes them from the queue.
 They have no turn attached because they did not run, and say "Not processed"
 above their bubble. So does a prompt the running turn had accepted but the

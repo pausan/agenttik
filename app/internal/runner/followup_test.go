@@ -40,9 +40,17 @@ func (p *openProvider) Run(ctx context.Context, req agent.TurnRequest) (<-chan a
 	out := make(chan agent.Event)
 	go func() {
 		defer close(out)
-		for ev := range p.events {
+		for {
 			select {
-			case out <- ev:
+			case ev, ok := <-p.events:
+				if !ok {
+					return
+				}
+				select {
+				case out <- ev:
+				case <-ctx.Done():
+					return
+				}
 			case <-ctx.Done():
 				return
 			}
@@ -262,10 +270,10 @@ func TestOutageRetriesTheFollowUpItInterrupted(t *testing.T) {
 }
 
 // An outage while the agent answers a background task's notification, with
-// no prompt of the user's in flight, retries nothing: everything asked was
-// answered. The turn ends as an error, and a follow-up it had not started on
-// is left unprocessed.
-func TestOutageWithNothingInFlightEndsTheTurn(t *testing.T) {
+// no prompt of the user's in flight, sends none of them again: everything asked
+// was answered. The task goes on where it was, and a follow-up it had not
+// started on waits behind that.
+func TestOutageWithNothingInFlightGoesOn(t *testing.T) {
 	p := newOpenProvider()
 	r, st, sess := setup(t, p)
 	if _, err := r.Send(sess.ID, "build"); err != nil {
@@ -282,14 +290,12 @@ func TestOutageWithNothingInFlightEndsTheTurn(t *testing.T) {
 	p.events <- agent.Event{Type: agent.EventError, Text: capacityFailure}
 	close(p.events)
 	waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
-	if queued, _ := st.ListQueuedMessages(sess.ID); len(queued) != 0 {
+	queued, _ := st.ListQueuedMessages(sess.ID)
+	if len(queued) != 2 || queued[0].Prompt != store.ResumePrompt || queued[0].RetryAt == 0 || queued[1].Prompt != "status?" {
 		t.Fatalf("queue = %+v", queued)
 	}
-	if got, _ := st.GetSession(sess.ID); got.Status != store.StatusError {
+	if got, _ := st.GetSession(sess.ID); got.Status != store.StatusWaiting {
 		t.Fatalf("session status = %q", got.Status)
-	}
-	if last := lastMessage(t, st, sess.ID); last.Content != "status?" || last.TurnID != 0 {
-		t.Fatalf("last message = %+v", last)
 	}
 }
 
@@ -636,7 +642,7 @@ func TestFailedReplyInATurnThatGoesOn(t *testing.T) {
 	}
 	<-p.prompts
 	p.events <- agent.Event{Type: agent.EventFollowUp}
-	p.events <- agent.Event{Type: agent.EventError, Text: capacityFailure}
+	p.events <- agent.Event{Type: agent.EventError, Text: "boom"}
 	// Tasks still run: the failed reply's done keeps the turn open.
 	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp(), Usage: &agent.Usage{OutputTokens: 10}}
 	waitFor(t, func() bool {

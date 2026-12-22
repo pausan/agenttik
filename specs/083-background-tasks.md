@@ -78,10 +78,11 @@ A reply that ends with background tasks still running leaves the turn open
   still without a turn. After a provider outage that agenttik retries by
   itself, it goes back to the queue behind the retry instead.
 - A reply that fails while background tasks keep the turn open does not fail
-  the turn ([045](045-provider-outage-retry.md)). Its error row stays, and a
-  follow-up it interrupted leaves the turn where it stands, unprocessed, for
-  Send or Enqueue. The done event that keeps the turn open carries it as
-  `message`, and the browser updates it in place.
+  the turn ([045](045-provider-outage-retry.md)). Its error row stays. After a
+  provider outage the turn is told to "go on" once the provider is back;
+  after any other failure a follow-up it interrupted leaves the turn where it
+  stands, unprocessed, for Send or Enqueue. The done event that keeps the turn
+  open carries it as `message`, and the browser updates it in place.
 - A prompt of yours without a turn says so above its bubble: "Waiting for the
   agent" while the running turn holds it, "Not processed" once nothing will
   take it. That includes queued prompts Stop moved into the transcript
@@ -124,9 +125,9 @@ A reply that ends with background tasks still running leaves the turn open
   project, once per 150 ms.
 
 The task prompt tells the agent the user can write meanwhile, so it ends its
-reply instead of waiting idly. If the provider turns out to be away, the input
-the failure interrupted is requeued: the turn's prompt, or the follow-up being
-answered, never one already answered ([045](045-provider-outage-retry.md)).
+reply instead of waiting idly. If the provider turns out to be away, the task
+goes on by itself later, without repeating a prompt already worked on
+([045](045-provider-outage-retry.md)).
 
 ## Event
 

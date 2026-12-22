@@ -3845,7 +3845,8 @@ async function syncMessages(tab, preserveLive = false) {
     // Queue edits can arrive while an assistant reply is still streaming
     // and not yet persisted. Preserve it only if the same turn is still
     // running remotely; a reconnect may have missed its start or completion.
-    const keepLive = preserveLive && tab.detail.running && detail.running &&
+    // Between replies everything is stored, so there is nothing to preserve.
+    const keepLive = preserveLive && tab.detail.running && detail.running && !tab.detail.waiting &&
       lastTurn === detail.turns.at(-1)?.id;
     tab.detail.session.queue_count = detail.session.queue_count;
     // A turn that ended on a provider being away leaves its prompt queued and

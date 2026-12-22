@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pausan/agenttik/app/internal/agent"
 	"github.com/pausan/agenttik/app/internal/runner"
@@ -310,5 +312,31 @@ func TestSubscriptionLimitsAreAskedPerAccount(t *testing.T) {
 	if resp := do(t, s, "GET",
 		"/api/providers/multi/subscription-limits?account="+itoa(created.ID), nil); resp.StatusCode != http.StatusOK {
 		t.Errorf("limits for its own subscription = %d", resp.StatusCode)
+	}
+}
+
+// A remembered window that has reset since describes an allowance that is gone.
+func TestRememberedLimitsDropWindowsThatHaveReset(t *testing.T) {
+	s, st := accountServer(t)
+	project, err := st.CreateProject("p", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(&store.Session{ID: "a", ProjectID: project.ID, Provider: "multi"}); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := st.StartTurn("a", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.Status = "ok"
+	turn.RateLimits = fmt.Sprintf(`[{"limit_id":"past","primary":{"used_percent":90,"resets_at":%d}},{"limit_id":"open","primary":{"used_percent":9,"resets_at":%d}}]`,
+		time.Now().Add(-time.Minute).Unix(), time.Now().Add(time.Hour).Unix())
+	if err := st.FinishTurn(turn); err != nil {
+		t.Fatal(err)
+	}
+	limits := decode[[]agent.RateLimit](t, do(t, s, "GET", "/api/providers/multi/subscription-limits", nil))
+	if len(limits) != 1 || limits[0].LimitID != "open" || limits[0].ReportedAt == 0 {
+		t.Errorf("remembered limits = %+v, want only the window still open", limits)
 	}
 }

@@ -14,17 +14,19 @@ import (
 	"github.com/pausan/agenttik/app/internal/agent"
 )
 
-// Claude Code volunteers one bucket mid-turn — whichever is nearest its
-// ceiling — so a subscription with room left in every window reports nothing
-// at all, and the 5-hour and weekly bars never appear. Its own /usage command
-// names every window, and print mode answers it locally: no model call, no
-// cost, about two seconds. That makes this provider the Metered half of the
+// Claude Code volunteers its windows mid-turn, but only while a turn runs, and
+// older versions name just the one nearest its ceiling. Its own /usage command
+// names every window at any time, and print mode answers it locally: no model
+// call, no cost, about a second. That makes this provider the Metered half of the
 // contract as well as the remembering half. agenttik never sees the account
 // credential; the CLI answers with its own, as Codex app-server does.
 
 // usageLine is one rendered allowance in that report: a title, a floored
-// percent, and a reset the CLI has already formatted for the local zone.
-var usageLine = regexp.MustCompile(`^(.+?): (\d+)% used(?: · resets (.+))?$`)
+// percent, and whatever details follow, separated by " · ". One of those is
+// the reset, already formatted for the local zone. The others are the CLI's
+// to add — "1h 17m of 5h" arrived without a release note — so they are
+// skipped rather than matched.
+var usageLine = regexp.MustCompile(`^(.+?): (\d+(?:\.\d+)?)% used(?: · (.+))?$`)
 
 // usageTitles maps the CLI's own headings onto the bucket ids it uses on a
 // rate_limit_event, so a mid-turn reading refreshes the bar /usage drew
@@ -96,12 +98,18 @@ func parseUsage(report string) []agent.RateLimit {
 		if err != nil {
 			continue
 		}
+		var resetsAt int64
+		for _, detail := range strings.Split(m[3], " · ") {
+			if reset, ok := strings.CutPrefix(detail, "resets "); ok {
+				resetsAt = parseReset(reset)
+			}
+		}
 		id, label := usageBucket(m[1])
 		limits = append(limits, agent.RateLimit{
 			LimitID:   id,
 			LimitName: label,
 			Primary: &agent.RateLimitWindow{
-				Label: label, UsedPercent: percent, ResetsAt: parseReset(m[3]),
+				Label: label, UsedPercent: percent, ResetsAt: resetsAt,
 			},
 		})
 	}

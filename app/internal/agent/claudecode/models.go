@@ -128,7 +128,7 @@ func (p *Provider) Models() []agent.Model {
 		{ID: "fable", Label: "Fable (version unknown)", ContextWindow: 1_000_000},
 		{ID: "opus", Label: "Opus (version unknown)", ContextWindow: 1_000_000},
 		{ID: "sonnet", Label: "Sonnet (version unknown)", ContextWindow: 1_000_000},
-		{ID: "haiku", Label: "Haiku (version unknown)", ContextWindow: 200_000},
+		{ID: "haiku", Label: "Haiku (version unknown)", ContextWindow: 1_000_000},
 	}
 	labels := p.modelLabels()
 	for i := range models {

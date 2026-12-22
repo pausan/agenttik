@@ -412,12 +412,12 @@ func (p *streamParser) handleLine(line []byte, out chan<- agent.Event) {
 			out <- agent.Event{Type: agent.EventApprovalResolved, Approval: &agent.Approval{ID: env.RequestID}}
 		}
 	case "rate_limit_event":
-		// The CLI names its own subscription allowance here. It is the only
-		// place it does, and it only appears once a bucket is near its
-		// ceiling, so the reading is stored and shown with its age rather
-		// than expected on every turn.
+		// The CLI volunteers its own subscription allowance here. The reading
+		// is stored and shown with its age, and stands in when /usage fails.
 		if env.RateLimitInfo != nil {
-			out <- agent.Event{Type: agent.EventLimits, Limits: env.RateLimitInfo.limits()}
+			if limits := env.RateLimitInfo.limits(); len(limits) > 0 {
+				out <- agent.Event{Type: agent.EventLimits, Limits: limits}
+			}
 		}
 	case "assistant":
 		// Every assistant message names the prompt that produced it. Only a

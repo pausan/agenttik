@@ -2,6 +2,8 @@ package claudecode
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/pausan/agenttik/app/internal/agent"
@@ -156,60 +158,85 @@ func (e envelope) contextWindow(model string) int64 {
 }
 
 // rateLimitInfo is the subscription allowance the CLI volunteers on a
-// rate_limit_event line. It describes one bucket — whichever is nearest its
-// ceiling — not the whole allowance, and only arrives once a turn has crossed
-// a warning threshold.
+// rate_limit_event line. UnifiedWindows holds every window. Older versions
+// send only the top-level bucket, and put a utilization on it only once it has
+// crossed a warning threshold.
 type rateLimitInfo struct {
-	Status         string  `json:"status"`
-	RateLimitType  string  `json:"rateLimitType"`
-	Utilization    float64 `json:"utilization"`
-	ResetsAt       int64   `json:"resetsAt"`
-	IsUsingOverage bool    `json:"isUsingOverage"`
+	rateLimitWindow
+	RateLimitType  string                     `json:"rateLimitType"`
+	IsUsingOverage bool                       `json:"isUsingOverage"`
+	UnifiedWindows map[string]rateLimitWindow `json:"unifiedWindows"`
+}
+
+// rateLimitWindow is one window's reading. A missing utilization means the CLI
+// did not say, which is not the same as 0%.
+type rateLimitWindow struct {
+	Status      string   `json:"status"`
+	Utilization *float64 `json:"utilization"`
+	ResetsAt    int64    `json:"resetsAt"`
 }
 
 // windowLabels names the buckets the CLI reports. The event carries no window
 // duration, so the type is the only thing to label it with; an unseen type is
 // shown as it arrived rather than guessed at.
 var windowLabels = map[string]string{
-	"five_hour": "5-hour",
-	"seven_day": "Weekly",
-	"session":   "Session",
-	"weekly":    "Weekly",
-	"overage":   "Overage",
+	"five_hour":        "5-hour",
+	"seven_day":        "Weekly",
+	"seven_day_sonnet": "Weekly (Sonnet)",
+	"session":          "Session",
+	"weekly":           "Weekly",
+	"overage":          "Overage",
 }
 
 // limits converts one rate_limit_event into the shape every provider reports
-// its allowance in. Utilization is a fraction; the panel reads percent.
+// its allowance in. Utilization is a fraction; the panel reads percent. A
+// window with no utilization is left out, so an event without any yields none.
 func (r rateLimitInfo) limits() []agent.RateLimit {
-	label := windowLabels[r.RateLimitType]
-	if label == "" && r.RateLimitType != "" {
-		label = strings.ToUpper(r.RateLimitType[:1]) + strings.ReplaceAll(r.RateLimitType[1:], "_", " ")
+	windows := maps.Clone(r.UnifiedWindows)
+	if windows == nil {
+		windows = map[string]rateLimitWindow{}
 	}
-	if label == "" {
-		label = "Allowance"
+	if _, ok := windows[r.RateLimitType]; !ok {
+		windows[r.RateLimitType] = r.rateLimitWindow
 	}
-	return []agent.RateLimit{{
-		LimitID:     r.RateLimitType,
-		LimitName:   label,
-		ReachedType: reachedType(r),
-		Primary: &agent.RateLimitWindow{
-			Label:       label,
-			UsedPercent: r.Utilization * 100,
-			ResetsAt:    r.ResetsAt,
-		},
-	}}
+	var limits []agent.RateLimit
+	// Sorted, the 5-hour window comes before the weekly ones, as in /usage.
+	for _, id := range slices.Sorted(maps.Keys(windows)) {
+		window := windows[id]
+		if window.Utilization == nil {
+			continue
+		}
+		label := windowLabels[id]
+		if label == "" && id != "" {
+			label = strings.ToUpper(id[:1]) + strings.ReplaceAll(id[1:], "_", " ")
+		}
+		if label == "" {
+			label = "Allowance"
+		}
+		limits = append(limits, agent.RateLimit{
+			LimitID:     id,
+			LimitName:   label,
+			ReachedType: reachedType(window.Status, r.IsUsingOverage && id == r.RateLimitType),
+			Primary: &agent.RateLimitWindow{
+				Label:       label,
+				UsedPercent: *window.Utilization * 100,
+				ResetsAt:    window.ResetsAt,
+			},
+		})
+	}
+	return limits
 }
 
 // reachedType turns the CLI's own status into the note the panel shows. Only a
 // state worth reading about is returned; the ordinary case says nothing.
-func reachedType(r rateLimitInfo) string {
+func reachedType(status string, usingOverage bool) string {
 	switch {
-	case r.IsUsingOverage:
+	case usingOverage:
 		return "using overage"
-	case r.Status == "allowed":
+	case status == "allowed":
 		return ""
 	default:
-		return r.Status
+		return status
 	}
 }
 

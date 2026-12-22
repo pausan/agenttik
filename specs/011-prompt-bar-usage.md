@@ -13,7 +13,12 @@ per-model constant. Claude Code names it on every result line
 (`modelUsage[model].contextWindow`); the newest turn that reported one is
 stored on the turn and preferred by the gauge, so a model alias run in its 1M
 variant reads correctly instead of pinning the ring at 100%. The static
-per-model figure is only what to show before the first turn finishes.
+per-model figure is what to show before the first turn finishes, and for
+providers whose turns name no window: OpenCode Go's come from models.dev, and
+an API connection's from its model catalogue (`context_length`,
+`max_context_length`, `context_window`, or Anthropic's `max_input_tokens`).
+OpenAI's catalogue names none, so there the ring stays a dash while its label
+and the panel give the token count and say the window is unknown.
 
 The figure inside the ring is **main context**: the input-token size of the
 root agent's latest model request, cached input included. It is not the input
@@ -44,7 +49,9 @@ unknown dash, not a misleading 0%.
 Claude Code identifies child messages with `parent_tool_use_id`. Usage from a
 message without one moves the main ring and is accumulated as main-agent
 usage; usage from a message with one is accumulated under subagents and never
-moves the ring.
+moves the ring. Copilot marks a subagent's `assistant.usage` with
+`parentToolCallId`; it counts towards the task and does not move the ring
+either. OpenCode's CLI moves it at each `step_finish`.
 
 The panel and both Stats views keep the provider's task totals authoritative,
 then show the attributed portion as `Main agent` and `Subagents (N)`. A
@@ -76,13 +83,18 @@ the bars is described below. There are two ways a provider can supply a reading:
   answer arrives — app-server fetches over the network and exits the moment its
   input closes, which is why a write-then-close client gets no reply at all.
   Claude Code answers too, by being asked its own `/usage`.
-- **Remember.** Claude Code also volunteers a reading mid-turn on a
-  `rate_limit_event` line: one bucket — whichever is nearest its ceiling —
-  with a `rateLimitType`, a `utilization` fraction, and a reset time. It
-  arrives only once a bucket has crossed a warning threshold, so a reading is
-  stored on the turn beside the context window and the newest one is served
-  back. The panel says how old it is rather than presenting it as current, and
-  the bar also moves live while the turn runs.
+- **Remember.** Claude Code also volunteers a reading on a `rate_limit_event`
+  line in each turn. Its `unifiedWindows` holds every window, each with a
+  `utilization` fraction, a status and a reset time. Copilot does the same with
+  the `quotaSnapshots` on `assistant.usage`. The reading is stored on the turn
+  beside the context window, and the newest one is served back when asking
+  fails. The panel says how old it is rather than presenting it as current. A
+  window that has reset since is dropped, because its old figure says nothing
+  about now. The bars also move live while the turn runs.
+
+  A window with no `utilization` is skipped: missing is not 0%. Older Claude
+  Code versions send only a top-level bucket, whichever is nearest its ceiling,
+  and give it a figure only past a warning threshold.
 
 Neither path involves a credential, and neither estimates an allowance from
 token totals. A provider with neither shows no allowance bars.
@@ -123,7 +135,8 @@ only when there is something to say.
 ## When the reading is taken
 
 The bars answer for the model in the box, so the allowance is read again when
-the task changes, when the provider changes, when the **subscription** changes
+the task changes, when a turn ends (for the subscription it ran on), when the
+provider changes, when the **subscription** changes
 ([050](050-subscription-accounts.md)) — two accounts of one provider have two
 allowances, so the cache is keyed `provider:account` and the panel names the
 account under the plan — and when the *model*
@@ -145,14 +158,13 @@ Stop button says the same thing where it is useful.
 
 ## Asking Claude Code for every window
 
-The event alone is not enough to draw the 5-hour and weekly bars, and that is
-not a bug in the reading: it names one bucket, and only once that bucket has
-crossed a warning threshold. A subscription with room left in all of them
-reports nothing, so the bars never appeared for most sessions.
+The event alone is not enough to draw the 5-hour and weekly bars: it arrives
+only while a turn runs, so a new task or an idle subscription would show an old
+reading or none.
 
 `claude -p "/usage" --output-format json` answers the whole allowance locally.
 It is worth doing on every request: no model runs, `total_cost_usd` is 0,
-`num_turns` is 0, and it returns in about two seconds. The flags are the ones
+`num_turns` is 0, and it returns in one or two seconds. The flags are the ones
 a title request uses — `--no-session-persistence --safe-mode --setting-sources
 user --tools ""` — so no project settings or hooks load, no tools are
 available, and no session is left behind. Slash commands stay enabled, since
@@ -162,13 +174,16 @@ its own credential and agenttik never sees one.
 The report is prose, one line per window:
 
 ```
-Current session: 56% used · resets Sep 10, 8:59am (Europe/Madrid)
-Current week (all models): 47% used · resets Sep 15, 3:59pm (Europe/Madrid)
-Current week (Fable): 22% used · resets Sep 15, 3:59pm (Europe/Madrid)
+Current session: 56% used · 1h 17m of 5h · resets Sep 10, 8:59am (Europe/Madrid)
+Current week (all models): 47% used · day 4 of 7 · resets Sep 15, 3:59pm (Europe/Madrid)
+Current week (Fable): 22% used · day 4 of 7 · resets Sep 15, 3:59pm (Europe/Madrid)
 ```
 
-Three details make parsing it safe rather than lucky:
+Four details make parsing it safe rather than lucky:
 
+- Only the title and the percent are fixed. What follows is a list separated by
+  ` · `, where the reset is the part starting with `resets`. The rest, such as
+  the pacing, comes and goes between CLI versions and is skipped.
 - The percent is already 0–100 here, where the event's `utilization` is a
   fraction. Reading one as the other is the difference between 56% and 0.56%.
 - The headings map onto the ids the event uses (`Current session` → `five_hour`,
@@ -183,9 +198,9 @@ Three details make parsing it safe rather than lucky:
   layouts cover it, and an unreadable reset is left at 0, which the panel
   already shows as "not reported".
 
-Because the mid-turn event names one bucket, it now updates that bar by id and
-leaves the other windows standing; replacing the whole set would blank the
-5-hour and weekly bars the moment an overage warning arrived.
+A mid-turn event updates the bars it names by id and leaves the other windows
+standing; replacing the whole set would blank a per-model weekly bar, or every
+other bar when an older version names one bucket.
 
 Having both paths also means neither is a single point of failure. The ask
 comes first, and the remembered reading stands in whenever it fails or comes

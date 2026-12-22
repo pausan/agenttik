@@ -3,7 +3,7 @@
    and restarts; filtering temporarily reveals matching non-ignored paths. */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
-import { S, copyDropped, copyText, currentProjectID, fail, focusPrompt, openFile, openInSystem, selectTab, startCurrentTask } from "../store";
+import { S, copyDropped, copyText, currentProjectID, fail, focusPrompt, openFile, imageSteps, openInSystem, selectTab, startCurrentTask } from "../store";
 import { storage } from "../api";
 import { buildTree, countFiles, filterTree } from "../tree";
 import { segments } from "../fuzzy";
@@ -88,9 +88,22 @@ function focusRow(path) {
   row?.scrollIntoView({ block: "nearest" });
 }
 
+/* The selection follows a step from the selected image to the next one, and so
+   does the focus, which would otherwise keep the arrow keys on the old row. */
+watch(() => S.stepped, (step) => {
+  if (!step || selected.value !== step.from) return;
+  const focused = rowRefs.get(step.from)?.contains(document.activeElement);
+  if (focused && rowRefs.has(step.path)) return focusRow(step.path);
+  if (focused) document.activeElement.blur();
+  selected.value = step.path;
+  rowRefs.get(step.path)?.scrollIntoView({ block: "nearest" });
+});
+
 function onKey(event, row) {
   if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  // On the row of the image on show, left and right step between images.
+  if (/Left|Right/.test(event.key) && imageSteps.value && row.node.path === S.tab.path) return;
   event.preventDefault();
   event.stopPropagation();
   const index = rows.value.findIndex((r) => r.node.path === row.node.path);

@@ -98,7 +98,7 @@ screen, **session** for the row, the route or the CLI flag.
 | [019](019-file-watching.md) | Tree and Changed following the disk as it moves |
 | [022](022-transcript-file-links.md) | Web links and local file opening, tree reveal and copying in transcripts and previews |
 | [023](023-tool-call-groups.md) | Collapsing a run of tool calls to its latest |
-| [026](026-image-preview.md) | Previewing images, zooming, mouse and touch panning, and image diffs |
+| [026](026-image-preview.md) | Previewing images, zooming, panning, stepping through a folder, and image diffs |
 | [086](086-html-preview.md) | Sandboxed HTML with scripts, local assets, data files and preview tokens |
 | [058](058-font-preview.md) | Font samples, custom text, size controls and glyph squares |
 | [081](081-video-preview.md) | Video and audio player controls, ranged streaming and ffmpeg conversion |

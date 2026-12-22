@@ -22,6 +22,7 @@ import { writeClipboard } from "./clipboard.js";
 import { api, apiURL, storage, clientStorage, diagnosticStorage, instanceKey, isRemoteConnection, setFlatScope } from "./api";
 import { isFlatView } from "./profiles.js";
 import { debounce } from "./debounce";
+import { imageNeighbours } from "./image-steps.js";
 import { ACCENTS, DEFAULT_COLORS, NEUTRALS, applyColors } from "./theme";
 import { ACTIONS, matches } from "./shortcuts";
 import { platformChord, primaryChord } from "./platform";
@@ -130,6 +131,7 @@ export const S = reactive({
   tabs: [], // every open view, of every project
   closedTabs: {}, // project id -> most recently closed tabs and archived sessions
   activeTab: "",
+  stepped: null, // { id, from, path } of the last step between images, while its tab is in front
   activeProjectID: null, // the project the strip and the sidebar show
   /* The projects whose tasks are folded away in the sidebar. Held here rather
      than in the sidebar because Alt and the project's letter reaches it. */
@@ -2779,6 +2781,40 @@ function refreshPreviewTabs(projectID) {
       tab.content = f.content;
       tab.edited = null;
     }).catch(() => {});
+  }
+}
+
+/* imageSteps is what sits on either side of the previewed image in its folder,
+   and null for any other view. The working tree is what the listing describes,
+   so an image opened from a commit has no steps. */
+const isPicture = (path) => isImage(path) || /\.svg$/i.test(path);
+export const imageSteps = computed(() => {
+  const tab = S.tab;
+  if (tab?.kind !== "file" || tab.mode !== "preview" || tab.commit || !isPicture(tab.path)) return null;
+  return imageNeighbours(S.tree, tab.path, isPicture);
+});
+
+/* stepImage opens the previous (-1) or next (1) image, as a click on it in the
+   Tree would: in the temporary tab, or the tab it already has. S.stepped tells
+   the window to stay expanded and the Tree to move its selection along. */
+let stepping = false;
+export async function stepImage(by) {
+  const path = by < 0 ? imageSteps.value?.prev : imageSteps.value?.next;
+  if (!path || stepping) return;
+  const { id: was, projectID, owner, path: from } = S.tab;
+  const id = `file:${projectID}:${path}`;
+  const open = S.tabs.find((t) => t.id === id);
+  stepping = true;
+  try {
+    // Preview is set before the tab is shown: a view changed on screen
+    // restores an expanded window.
+    if (open) await setFileMode(open, "preview", false);
+    const show = open ? () => selectOpenFile(id, false) : await loadFileTabIn(projectID, owner, path, { mode: "preview" });
+    if (!show || S.activeTab !== was) return;
+    S.stepped = { id, from, path };
+    show();
+  } finally {
+    stepping = false;
   }
 }
 

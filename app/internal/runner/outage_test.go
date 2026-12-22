@@ -131,10 +131,16 @@ func TestCapacityWaitAndRecovery(t *testing.T) {
 				}
 				// Simulate the persisted deadline becoming due, then invoke the
 				// same scheduler used by the retry clock. No user send is needed.
-				if err := st.RemoveQueuedMessage(q.ID); err != nil {
-					t.Fatal(err)
+				// The lock keeps the dispatch Enqueue started from running the
+				// later prompt while the first is out of the queue.
+				lock := r.dispatchLock(sess.ProjectID)
+				lock.Lock()
+				err = st.RemoveQueuedMessage(q.ID)
+				if err == nil {
+					_, err = st.RequeueMessage(q, time.Now().Add(-time.Second).UnixMilli(), capacityFailure)
 				}
-				if _, err := st.RequeueMessage(q, time.Now().Add(-time.Second).UnixMilli(), capacityFailure); err != nil {
+				lock.Unlock()
+				if err != nil {
 					t.Fatal(err)
 				}
 				r.schedule(sess.ProjectID)

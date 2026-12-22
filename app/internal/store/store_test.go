@@ -54,6 +54,32 @@ func TestProjectWithOpenSessions(t *testing.T) {
 	}
 }
 
+// The sidebar tells how long a task was left alone from this field, so what is
+// not a run, such as a mark, must not move it.
+func TestProjectSessionsReportLastActive(t *testing.T) {
+	s := testStore(t)
+	p, err := s.CreateProject("project", "/tmp/project")
+	must(t, err)
+	must(t, s.CreateSession(&Session{ID: "task", ProjectID: p.ID, Provider: "fake", Model: "fake"}))
+	const old = int64(1_700_000_000_000)
+	_, err = s.db.Exec(`UPDATE sessions SET last_active_at = ? WHERE id = 'task'`, old)
+	must(t, err)
+	must(t, s.SetSessionTitle("task", "renamed"))
+	lastActive := func() int64 {
+		t.Helper()
+		projects, err := s.ListProjects()
+		must(t, err)
+		return projects[0].RecentSessions[0].LastActiveAt
+	}
+	if got := lastActive(); got != old {
+		t.Fatalf("last active = %d, want %d", got, old)
+	}
+	must(t, s.SetSessionStatus("task", StatusRunning))
+	if got := lastActive(); got <= old {
+		t.Fatalf("last active after a run = %d, want later than %d", got, old)
+	}
+}
+
 func TestProjectSessionsReportLatestCompletedTurn(t *testing.T) {
 	s := testStore(t)
 	p, err := s.CreateProject("project", "/tmp/project")

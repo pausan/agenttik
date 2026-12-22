@@ -675,6 +675,57 @@ test("a finished result's dot reads it first, then the cycle starts over", async
   await expect(row.locator(".task-flag")).toHaveAttribute("data-flag", "star");
 });
 
+test("sidebar tasks left alone for two days are grey and say their age", async ({ page, agenttik }) => {
+  await addProject(page);
+  const DAY = 24 * 60 * 60 * 1000;
+  const ages = { "Ran yesterday": 1.5 * DAY, "Two days old": 2.5 * DAY, "Three months old": 95 * DAY, "Old but queued": 9 * DAY };
+  const projects = await (await page.request.get(`${agenttik.url}/api/projects`)).json();
+  for (const title of Object.keys(ages)) {
+    await page.request.post(`${agenttik.url}/api/sessions`, {
+      data: { project_id: projects.at(-1).id, provider: "fake", model: "fake-quick", title },
+    });
+  }
+  await page.route(/\/api\/projects(\?.*)?$/, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    const list = await response.json();
+    for (const task of list.flatMap((p) => p.recent_sessions)) {
+      if (task.title in ages) task.last_active_at = Date.now() - ages[task.title];
+      if (task.title === "Old but queued") task.queue_count = 1;
+    }
+    await route.fulfill({ response, json: list });
+  });
+  await page.reload();
+
+  const row = (title) => sidebar(page).locator(".task-row").filter({ hasText: title });
+  const color = (title) => row(title).locator(".task-title").evaluate((el) => getComputedStyle(el).color);
+  await expect(row("Two days old").locator(".task-age")).toHaveText("2d");
+  await expect(row("Three months old").locator(".task-age")).toHaveText("3mo");
+  await expect(row("Ran yesterday").locator(".task-age")).toHaveCount(0);
+  await expect(row("Old but queued").locator(".task-age")).toHaveCount(0);
+  expect(await color("Two days old")).toBe(await color("Three months old"));
+  expect(await color("Two days old")).not.toBe(await color("Ran yesterday"));
+  expect(await color("Old but queued")).toBe(await color("Ran yesterday"));
+  await expect(row("Old but queued").getByTitle("Stop task")).toBeVisible();
+
+  // The buttons take the label's place under the pointer, and for the keyboard.
+  const old = row("Two days old");
+  await expect(old.getByTitle("Archive task")).toBeHidden();
+  await old.hover();
+  await expect(old.getByTitle("Archive task")).toBeVisible();
+  await expect(old.getByTitle("Rename task")).toBeVisible();
+  await expect(old.locator(".task-age")).toBeHidden();
+  await page.mouse.move(800, 400);
+  await expect(old.locator(".task-age")).toBeVisible();
+  // From the dot, so the row's own button is reached by the keyboard.
+  await old.getByRole("button", { name: /^Mark / }).focus();
+  await page.keyboard.press("Tab");
+  await expect(old.locator(".task-select")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(old.getByTitle("Rename task")).toBeFocused();
+  await expect(old.locator(".task-age")).toBeHidden();
+});
+
 test("task dots cycle marks, even while running, and the archive filters by mark", async ({ page }) => {
   await addProject(page);
   await openProject(page);

@@ -87,6 +87,10 @@ type SessionRef struct {
 	// Flag is the user's mark, as on Session.
 	Flag string `json:"flag"`
 
+	// LastActiveAt is when the task last ran; the sidebar greys the ones left
+	// alone for two days. See specs/103-task-age.md.
+	LastActiveAt int64 `json:"last_active_at"`
+
 	// Prompt is what the session was opened with, capped; the sidebar shows it
 	// when a row is hovered. See firstPromptCol.
 	Prompt string `json:"prompt,omitempty"`

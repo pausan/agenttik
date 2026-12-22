@@ -53,6 +53,10 @@ const props = defineProps({
   approval: Boolean,
   stoppable: Boolean,
   projectId: { type: Number, default: 0 },
+  // How long the task has been left alone, such as "3d", or "" while recent.
+  // Only the sidebar passes it. null keeps the row as other lists draw it:
+  // no label, and every control always in view. See specs/103-task-age.md.
+  age: { type: String, default: null },
 });
 
 const emit = defineEmits(["select", "stop", "toggle-archive", "delete", "rename", "editing", "open-job", "toggle-unread", "flag"]);
@@ -134,7 +138,7 @@ defineExpose({ edit });
   <div
     v-bind="$attrs"
     class="task-row mb-px flex items-center rounded-[var(--ui-radius)]"
-    :class="active ? 'bg-primary/10' : 'hover:bg-elevated'"
+    :class="[active ? 'bg-primary/10' : 'hover:bg-elevated', { 'hover-actions': age !== null }]"
   >
     <UInput
       v-if="editing"
@@ -186,10 +190,11 @@ defineExpose({ edit });
             @click="$emit('select')"
           >
             <!-- Grey says archived: on a list holding both, the colour is what
-                 separates a task still in play from one that is history. -->
+                 separates a task still in play from one that is history. The
+                 sidebar holds no archived tasks; there it says not recent. -->
             <span
               class="flex items-center gap-2 overflow-hidden"
-              :class="active ? 'text-primary' : archived ? 'text-muted' : 'text-highlighted'"
+              :class="active ? 'text-primary' : archived || age ? 'text-muted' : 'text-highlighted'"
             >
               <UIcon
                 v-if="approval"
@@ -226,6 +231,11 @@ defineExpose({ edit });
           </div>
         </template>
       </UTooltip>
+      <span
+        v-if="age"
+        class="task-age mr-1.5 min-w-7.5 shrink-0 cursor-pointer rounded-full border border-accented px-1.5 text-center text-[11px] leading-4 text-muted tabular-nums"
+        @click="$emit('select')"
+      >{{ age }}</span>
       <!-- The job this run came from. The control opens the job's run history.
            It sits in the action strip since a button inside the row's own
            button is not valid markup. -->
@@ -240,7 +250,7 @@ defineExpose({ edit });
       </button>
       <button
         type="button"
-        class="mr-1 shrink-0 rounded p-1 text-dimmed hover:text-primary"
+        class="row-action mr-1 shrink-0 rounded p-1 text-dimmed hover:text-primary"
         title="Rename task"
         @click.stop="edit"
       >
@@ -259,7 +269,7 @@ defineExpose({ edit });
       <button
         v-if="archive"
         type="button"
-        class="mr-1 shrink-0 rounded p-1 text-dimmed hover:text-primary"
+        class="row-action mr-1 shrink-0 rounded p-1 text-dimmed hover:text-primary"
         :class="archived ? 'text-primary' : ''"
         :aria-pressed="archived"
         :title="archived ? 'Unarchive task' : 'Archive task'"
@@ -283,6 +293,23 @@ defineExpose({ edit });
 </template>
 
 <style scoped>
+/* The age and the controls share the end of a sidebar row: hovering it, or
+   reaching it with the keyboard, swaps one for the other. A touch screen has
+   no hover, so there both stay. */
+@media (hover: hover) {
+  /* Folded, not display: none. Focus moving between two buttons leaves the row
+     without any for a moment, and a button gone by then would lose it. */
+  .hover-actions:not(:hover, :has(:focus-visible)) > .row-action {
+    width: 0;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    opacity: 0;
+  }
+  .hover-actions:is(:hover, :has(:focus-visible)) > .task-age { display: none; }
+}
+
 /* Stepped like StatusDot's pulse; see specs/079-ui-performance.md. */
 .flag-pulse {
   animation: flag-pulse 2s steps(4) infinite;

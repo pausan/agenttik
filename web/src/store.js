@@ -3732,7 +3732,7 @@ function onSessionEvent(tab, msg) {
           // A turn that commits has changed the history as well as the tree.
           refreshLog();
         }
-        refreshSubscriptionLimits(tab.detail.session.provider).catch(() => {});
+        refreshSubscriptionLimits(tab.detail.session.provider, tab.detail.session.account_id).catch(() => {});
       }
       break;
   }

@@ -80,15 +80,21 @@ test("the model picker names the subscription, and swapping runs the turn on it"
   await pickModel(page, "System · Fake Quick");
   await expect(modelButton(page)).toContainText("System · Fake Quick");
 
+  const allowanceRead = () => page.waitForResponse((r) => /subscription-limits\?account=[1-9]/.test(r.url()));
+  const picked = allowanceRead();
   await pickModel(page, "Personal · Fake Quick");
   await expect(modelButton(page)).toContainText("Personal · Fake Quick");
+  await picked;
 
+  // The end of a turn reads the allowance of the subscription it ran on.
+  const finished = allowanceRead();
   // @account makes the fake provider report the login directory the runner
   // resolved, which is the only way to see from here that the turn really ran
   // on the subscription that was chosen.
   await sendPrompt(page, "@account");
   await expect(page.locator("main")).toContainText("account=", { timeout: 15_000 });
   await expect(page.locator("main")).toContainText("accounts/fake/personal");
+  await finished;
 });
 
 test("a task on the machine's own login is unchanged by a second subscription existing", async ({

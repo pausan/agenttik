@@ -172,9 +172,10 @@ is idle gets its own `init` … `result`; those written while it replies wait,
 and are then answered together in one.
 
 `--replay-user-messages` echoes a prompt with the first token of its reply;
-prompts answered together are echoed as one, joined by a line break. The host
+prompts answered together are echoed as one, joined by a line break, with any
+spaces they end in. The host
 keeps every prompt it wrote, the turn's own first, oldest first, as written,
-and matches each echo against them by text. The prompts in the echo are taken
+and matches each echo against them by text, whatever spaces surround each. The prompts in the echo are taken
 off the list, and any older ones with them, since the CLI is past those. Each
 becomes `follow_up`, or `prompt_taken` for the turn's own prompt, which is
 also known by the guidance it starts with should the CLI change the rest. The

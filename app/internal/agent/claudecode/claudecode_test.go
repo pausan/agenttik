@@ -937,6 +937,22 @@ func TestMergedEchoTakesEveryPromptInIt(t *testing.T) {
 	s.endsClosed(t)
 }
 
+// The CLI keeps the spaces and line breaks a prompt ends in.
+func TestMergedEchoOfPromptsEndingInSpaceIsTaken(t *testing.T) {
+	s := echoTurn(t, "build it")
+	send := s.feed(heldInit, heldResult).FollowUp.Send
+	s.takes(t, backgroundTaskGuidance+"\n\nbuild it", agent.EventPromptTaken)
+	for _, prompt := range []string{"two  ", "three\n"} {
+		if err := send(prompt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.feed(heldInit)
+	s.takes(t, "two  three") // no line break: not these two
+	s.takes(t, "two  \nthree\n", agent.EventFollowUp, agent.EventFollowUp)
+	s.endsClosed(t)
+}
+
 // A resumed conversation answers old notifications first. The next reply's
 // init cancels the close the missing echo armed, however long that reply
 // takes to show the prompt.

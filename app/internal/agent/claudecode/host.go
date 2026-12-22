@@ -201,10 +201,11 @@ func echoed(prompts []string, echo string) int {
 		if after == "" {
 			return i + 1
 		}
-		if after[0] != '\n' {
+		// The spaces a prompt ends in are echoed too, before the line break.
+		rest = strings.TrimSpace(after)
+		if !strings.Contains(after[:len(after)-len(rest)], "\n") {
 			return 0
 		}
-		rest = strings.TrimSpace(after)
 	}
 	return 0
 }

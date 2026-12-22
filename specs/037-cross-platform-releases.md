@@ -35,9 +35,11 @@ is also published because existing automatic updaters require that asset.
 Windows binaries are unsigned; ZIP packaging does not establish publisher trust
 or guarantee that antivirus and SmartScreen warnings disappear.
 
-The Android job caches Gradle's downloads between runs, and retries a request
-seven times over about a minute. Maven Central rate-limits shared runners with
-429, and Gradle's own three tries give up after three seconds.
+The Android job caches Gradle's downloads between runs, and stops after 15
+minutes. Maven Central rate-limits shared runners with 429, so
+`mobileapp/android/ci-mirror.init.gradle` sends its requests, those of
+Capacitor's own build file included, to Google's public mirror. Local builds
+use Maven Central directly.
 
 Only a pushed tag matching `vMAJOR/vMAJOR.MINOR.PATCH`, with an optional suffix of
 letters, dashes and further dots, creates a GitHub Release. The release job

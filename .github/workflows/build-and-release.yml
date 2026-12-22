@@ -274,6 +274,7 @@ jobs:
     needs: release-tag
     name: Android app
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
@@ -298,8 +299,8 @@ jobs:
 
       # Signed with the runner's debug key, for adb install. Each run has a
       # new key, so a newer APK only installs after removing the old one.
-      # Maven Central answers 429 to busy runners: seven tries, backing off from
-      # one second, wait about a minute for it.
+      # The init script reads Maven Central through a mirror, since Maven
+      # Central rate-limits the shared runners.
       - name: Build APK
         working-directory: mobileapp/android
         env:
@@ -314,8 +315,7 @@ jobs:
             code=$((code > 0 ? code : 1))
           fi
           ./gradlew assembleRelease --no-daemon \
-            -Dorg.gradle.internal.repository.max.tentatives=7 \
-            -Dorg.gradle.internal.repository.initial.backoff=1000 \
+            --init-script ci-mirror.init.gradle \
             -PversionName="${VERSION:-${GITHUB_SHA::12}}" -PversionCode="$code"
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/agenttik_${TAG:-${GITHUB_SHA::12}}_android.apk"

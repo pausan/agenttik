@@ -736,19 +736,24 @@ func (r *Runner) sendDuringTransferLock(queued store.QueuedMessage, stored int64
 		r.busyChanged()
 		stopping := r.stopping
 		r.mu.Unlock()
-		close(open.released)
 		cancel()
+		if forced && !stopping {
+			// The forced prompt is the next turn. Sends waiting on this one
+			// are told it ended only after that, so none starts ahead of it.
+			go func() {
+				defer close(open.released)
+				r.runForced(sess.ProjectID, next.id, next.done)
+			}()
+			return
+		}
+		close(open.released)
 		if stopping {
 			if forced {
 				next.done <- errShuttingDown
 			}
 			return
 		}
-		if forced {
-			go r.runForced(sess.ProjectID, next.id, next.done)
-		} else {
-			go r.schedule(sess.ProjectID)
-		}
+		go r.schedule(sess.ProjectID)
 	}
 	turn, err := r.store.StartTurn(sessionID, sess.Model, sess.Effort)
 	if err != nil {

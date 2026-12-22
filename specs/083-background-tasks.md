@@ -74,7 +74,10 @@ A reply that ends with background tasks still running leaves the turn open
   the session, newly queued this way, runs as soon as the turn ends, as
   ForceQueued's prompt does, rather than waiting for the project's queue to
   reach it: a paused queue or another session busy in the project must not
-  hold a prompt its own turn already refused. It falls back to that ordering
+  hold a prompt its own turn already refused. Prompts still waiting out
+  `forceWait` are told the turn ended only once the forced prompt has started,
+  so a later prompt never runs ahead of it; it is kept behind it instead. It
+  falls back to that ordering
   only when the session already has a forced prompt pending. A prompt that was
   already queued, or already stored unprocessed, needs no such push: it is
   already waiting as itself, for Send, Enqueue or the project's queue to reach

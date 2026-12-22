@@ -848,3 +848,117 @@ func TestKeptPromptRunsWhenItsTurnEndsEvenWithTheQueuePaused(t *testing.T) {
 		return len(q) == 0
 	}, "the kept prompt's row to go")
 }
+
+// keepOne leaves prompt waiting as the session's forced prompt, behind a turn
+// that refuses prompts and goes on.
+func keepOne(t *testing.T, p *openProvider, r *Runner, sessionID, prompt string) {
+	t.Helper()
+	defer func(d time.Duration) { forceWait = d }(forceWait)
+	forceWait = 50 * time.Millisecond
+	if _, err := r.Send(sessionID, "build"); err != nil {
+		t.Fatal(err)
+	}
+	// The last reply closed stdin, but the CLI goes on.
+	p.events <- agent.Event{Type: agent.EventDone}
+	p.events <- agent.Event{Type: agent.EventText, Text: "more"}
+	p.events <- agent.Event{Type: agent.EventText, Text: " work"}
+	if _, err := r.Send(sessionID, prompt); !errors.Is(err, ErrPromptKept) {
+		t.Fatalf("Send = %v, want ErrPromptKept", err)
+	}
+}
+
+// A prompt kept first runs first: one sent while the turn winds down must not
+// start ahead of it.
+func TestKeptPromptRunsBeforeALaterOne(t *testing.T) {
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	keepOne(t, p, r, sess.ID, "A")
+	if err := r.SetProjectQueuePaused(sess.ProjectID, true); err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan error, 1)
+	go func() { _, err := r.Send(sess.ID, "B"); sent <- err }()
+	time.Sleep(50 * time.Millisecond) // B waits for the turn to end
+	// A needs this lock to start, so without the fix B always wins.
+	lock := r.dispatchLock(sess.ProjectID)
+	lock.Lock()
+	close(p.events)
+	time.Sleep(200 * time.Millisecond)
+	lock.Unlock()
+	if err := <-sent; err != nil && !errors.Is(err, ErrPromptKept) {
+		t.Fatal(err)
+	}
+	ran := func() (out []string) {
+		for _, m := range mustMessages(t, st, sess.ID) {
+			if m.Role == store.RoleUser && m.TurnID != 0 {
+				out = append(out, m.Content)
+			}
+		}
+		return
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(ran()) < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := ran(); len(got) != 3 || got[1] != "A" || got[2] != "B" {
+		t.Fatalf("ran %q, want build, A, B", got)
+	}
+}
+
+// gatedProvider's later turns last until the test ends each one.
+type gatedProvider struct {
+	*openProvider
+	end chan struct{}
+}
+
+func (p *gatedProvider) Run(ctx context.Context, req agent.TurnRequest) (<-chan agent.Event, error) {
+	if p.runs.Load() == 0 {
+		return p.openProvider.Run(ctx, req)
+	}
+	out := make(chan agent.Event, 1)
+	go func() {
+		defer close(out)
+		<-p.end
+		out <- agent.Event{Type: agent.EventDone}
+	}()
+	return out, nil
+}
+
+// Nor may the later prompt leave it behind in a paused queue, where nothing
+// would run it.
+func TestKeptPromptIsNotStranded(t *testing.T) {
+	p := newOpenProvider()
+	g := &gatedProvider{p, make(chan struct{})}
+	r, st, sess := setup(t, g)
+	keepOne(t, p, r, sess.ID, "A")
+	if err := r.SetProjectQueuePaused(sess.ProjectID, true); err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan struct{})
+	go func() { r.Send(sess.ID, "B"); close(sent) }()
+	time.Sleep(30 * time.Millisecond)
+	lock := r.dispatchLock(sess.ProjectID)
+	lock.Lock()
+	close(p.events)
+	time.Sleep(60 * time.Millisecond)
+	lock.Unlock()
+	<-sent
+	time.Sleep(60 * time.Millisecond)
+	for i := 0; i < 2; i++ {
+		select {
+		case g.end <- struct{}{}:
+		case <-time.After(300 * time.Millisecond):
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	var order []string
+	for _, m := range mustMessages(t, st, sess.ID) {
+		if m.Role == store.RoleUser && m.TurnID != 0 {
+			order = append(order, m.Content)
+		}
+	}
+	q, _ := st.ListQueuedMessages(sess.ID)
+	if len(order) != 3 || order[1] != "A" || order[2] != "B" || len(q) != 0 {
+		t.Fatalf("ran %q with %d left in the queue, want build, A, B and 0", order, len(q))
+	}
+}

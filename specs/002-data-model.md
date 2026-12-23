@@ -15,7 +15,8 @@ All timestamps are **unix milliseconds**, so turn timings need no second table.
 ## Tables
 
 - **projects** — `id, name, path (unique), created_at, position, archived_at,
-  hidden_at, hidden_position, prompt, kind, run_mode`. A project is a name and a folder. Nothing is copied; the folder is
+  hidden_at, hidden_position, prompt, kind, run_mode, parent_project_id,
+  worktree_setup`. A project is a name and a folder. Nothing is copied; the folder is
   used as the agent's working directory. `position` is the order the Projects
   sidebar was dragged into; 0 means a newly added project, which sorts above a
   manually ordered list. `archived_at` is 0 while the project is active and the
@@ -30,7 +31,9 @@ All timestamps are **unix milliseconds**, so turn timings need no second table.
   [047](047-project-prompt.md). `mode_id` links a mode that goes ahead of
   it, 0 for none ([101](101-modes.md)). `run_mode` is `auto` (default), `guarded` or
   `manual`: whether agents ask before changes or before every command; see
-  [082](082-tool-approvals.md#run-modes).
+  [082](082-tool-approvals.md#run-modes). `parent_project_id` makes the row a git
+  worktree of that project, 0 for a project of its own, and `worktree_setup` is
+  the command run in a new worktree ([104](104-worktrees.md)).
 - **flat_projects** — `source, project_id, position, hidden_at`. The flat
   view's own project order and hidden set, on this machine's Default only.
   `source` is `remote/profile` and `project_id` the project's ID there. See
@@ -71,7 +74,9 @@ All timestamps are **unix milliseconds**, so turn timings need no second table.
   ([051](051-task-outcomes.md)). `parent_id`, `anchor_message_id` and
   `anchor_quote` make a session a thread about a passage of another one, kept
   out of task lists; `origin_id` names the thread a task was opened from
-  ([092](092-threads.md)).
+  ([092](092-threads.md)). `moved_from` is the folder a task left since its last
+  turn and `worktree_offer` a worktree it could move to
+  ([104](104-worktrees.md)).
 - **turns** — one row per prompt. `session_id, provider, account_id, model, effort, started_at,
   ended_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
   cost_usd, context_tokens, context_window, rate_limits, status, error`. This
@@ -80,7 +85,7 @@ All timestamps are **unix milliseconds**, so turn timings need no second table.
   Context and rate limits are never summed: the newest turn that reported
   one describes the gauge and the allowance bars now.
 - **messages** — the transcript. `session_id, turn_id, role (user | assistant |
-  tool | error), content, created_at`.
+  tool | error | moved), content, created_at`.
 - **queued_messages** — prompts waiting for the project runner. `session_id,
   prompt, provider, account_id, model, effort, created_at`, plus `retry_at,
   retry_count, retry_error` for one held by a provider outage

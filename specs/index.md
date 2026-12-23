@@ -58,6 +58,7 @@ screen, **session** for the row, the route or the CLI flag.
 | [051](051-task-outcomes.md) | What an archived task came to, written from its last reply and drawn under its row |
 | [098](098-task-flags.md) | Star, warning and danger marks on tasks, cycled from the dot, leading the archive |
 | [103](103-task-age.md) | Grey titles and age labels on sidebar tasks left alone for two days |
+| [104](104-worktrees.md) | Git worktrees: looking inside, sidebar rows, new and removed folders, moving a task between them |
 | [061](061-hidden-projects.md) | Temporarily hiding projects and restoring them to their saved sidebar position |
 | [062](062-pinned-prompts.md) | Saved prompts, manual runs and explicit editing |
 

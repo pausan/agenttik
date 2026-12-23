@@ -6,7 +6,9 @@ Projects and Tree, with project rows as its project selector.
 `GET /api/projects/:id/repositories` returns sorted project-relative repository
 paths (`.` for the root). Discovery walks directories, skips `skipDirs`, and
 does not follow symlink directories. A `.git` directory or worktree file marks
-a repository, including nested checkouts. Discovery runs when refreshing the
+a repository, including nested checkouts. A worktree of the project's own
+repository kept inside its folder is left out: the branch list shows it
+([104](104-worktrees.md)). Discovery runs when refreshing the
 workspace; no repository records or clone metadata are stored.
 
 The right header shows a Git repository dropdown only when this list contains

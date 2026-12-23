@@ -5,7 +5,8 @@ beside Project Options and Changed for a project — the history of the branch t
 A branch autocomplete sits above a commit filter box. A reserved message area
 below the branch holds operation results and errors; it does not show the head hash.
 The autocomplete lists local branches first, then remote branches grouped by
-remote name. Fuzzy subsequence search ranks matches within each group, preserving
+remote name. Branches checked out in another folder lead it once there is one, and
+picking one shows that folder instead of switching ([104](104-worktrees.md)). Fuzzy subsequence search ranks matches within each group, preserving
 local-first ordering. Remote entries show `remote/branch`; symbolic remote HEAD
 refs are excluded. Selecting a local branch runs Git switch. Selecting a remote
 branch fetches it and creates a same-name local tracking branch, or switches to

@@ -142,14 +142,19 @@ test("a new worktree opens on a task of its own and leaves the list with it", as
   await dialog.getByLabel("New branch").fill("feat/signup");
   await expect(dialog.getByLabel("Folder")).toHaveValue(join(repo.base, "app-signup"));
   await expect(dialog.getByRole("button", { name: "Start from" })).toContainText("main");
+  await dialog.getByLabel(/Run once/).fill("echo ready > setup.txt");
   await dialog.getByRole("button", { name: "Create worktree" }).click();
   await expect(dialog).toBeHidden();
   await expect(rows(page)).toHaveCount(2);
+  // The setup runs in a terminal there, in view.
+  await expect(page.getByRole("tab", { name: /^sh \d+$/ })).toBeVisible();
+  await expect(row(page, "feat/signup")).toContainText("1 changed");
   await expect(folder(page, "feat/signup").locator(".task-row")).toHaveCount(1);
   expect(existsSync(join(repo.base, "app-signup", "a.txt"))).toBe(true);
 
-  // The same name again is refused where it was typed.
+  // The same name again is refused where it was typed; the setup was kept.
   await sidebar(page).getByRole("button", { name: "Add worktree" }).click();
+  await expect(dialog.getByLabel(/Run once/)).toHaveValue("echo ready > setup.txt");
   await dialog.getByLabel("New branch").fill("feat/signup");
   await dialog.getByRole("button", { name: "Create worktree" }).click();
   await expect(dialog.getByRole("alert")).toBeVisible();
@@ -252,4 +257,22 @@ test("on a phone, the line in the sidebar opens the workspace on the branch list
   await workspace.getByRole("button", { name: "Work here" }).click();
   await expect(workspace).toBeHidden();
   await expect(page.getByPlaceholder("Ask the agent…")).toBeVisible();
+});
+
+test("the flat view shows and moves the same worktrees", async ({ page, repo, agenttik }) => {
+  const path = repo.add("login");
+  await addProject(page, repo.root);
+  await openProject(page, repo.root);
+  await startWith(page, "Seen from afar");
+  await page.request.post(`${agenttik.url}/api/profiles`, { data: { name: "Work" } });
+  await page.goto(`${agenttik.url}/?profile=all`);
+  await sidebar(page).locator(".task-row .task-select").click();
+  await sidebar(page).locator(".task-row").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Move to" }).hover();
+  await page.getByRole("menuitem", { name: /feat\/login/ }).click();
+  await expect(page.getByLabel("Task moved")).toContainText(path);
+  await expect(folder(page, "feat/login").locator(".task-row")).toHaveCount(1);
+  await sendPrompt(page, "Still here");
+  await finished(page, 2);
+  await expect(inspector(page).getByText(path)).toBeVisible();
 });

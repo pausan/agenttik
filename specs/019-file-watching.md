@@ -11,7 +11,8 @@ The server watches, the browser re-reads:
 - `watchers` (`app/internal/server/watch.go`) keeps one `fsnotify` watcher per
   project, refcounted. Two windows on the same project share it; the last one
   to leave stops it.
-- The SSE stream names the project the window is showing as `?watch=<id>`. That
+- The SSE stream names the project the window is showing as `?watch=<id>`, and
+  after a comma the worktree it looks into ([104](104-worktrees.md)). That
   one parameter both subscribes to `runner.FilesTopic(id)` and holds the
   watcher open for as long as the connection lasts.
 - A burst of changes becomes one `files_changed` event, and the browser answers

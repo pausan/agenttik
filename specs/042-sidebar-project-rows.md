@@ -16,6 +16,9 @@ narrow column without reading as a table. The rule is `border-muted`, not
 the sidebar's own background, so it would draw nothing on the theme where the
 blocks are hardest to tell apart.
 
+**A project with worktrees in use has a row per folder.** Its tasks sit under
+those rows instead of right under the project; see [104](104-worktrees.md).
+
 **Task titles hold still when the selection moves.** The number column carries
 the `Alt+1` … `Alt+9` shortcut, which only the selected project's first nine
 tasks answer to, so drawing the column only there slid every other project's

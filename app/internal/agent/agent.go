@@ -114,6 +114,14 @@ type Forker interface {
 	CanFork() bool
 }
 
+// Mover is a provider whose conversations can carry on in another folder.
+// MoveConversation prepares one for that and returns the id it goes by from
+// there. Others, and a move that fails, start a new conversation from the
+// transcript. See specs/104-worktrees.md.
+type Mover interface {
+	MoveConversation(ctx context.Context, accountHome, id, workDir string) (string, error)
+}
+
 // CheckWorkDir reports whether the turn can still be run where it was asked to
 // run. Providers must call it before starting a CLI: they all set the child's
 // working directory, and a failed chdir is reported by the OS against the

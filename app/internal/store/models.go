@@ -535,5 +535,6 @@ const (
 	RoleError           = "error"
 	RoleAnswer          = "answer"
 	RoleQuestion        = "question"
+	RoleMoved           = "moved" // the folder the task moved to
 	RoleAutomaticAnswer = "automatic_answer"
 )

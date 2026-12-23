@@ -19,6 +19,7 @@ import (
 	"github.com/pausan/agenttik/app/internal/attachments"
 	"github.com/pausan/agenttik/app/internal/orchestrator"
 	"github.com/pausan/agenttik/app/internal/store"
+	"github.com/pausan/agenttik/app/internal/worktrees"
 )
 
 var (
@@ -113,6 +114,10 @@ type openTurn struct {
 	// waiting behind.
 	pending  []int64
 	released chan struct{} // closed once the turn has ended
+
+	// worktrees are the folders the repository had as the turn began, so one
+	// it made can be told apart. Only consume reads it.
+	worktrees []string
 
 	prose liveProse
 }
@@ -682,6 +687,7 @@ func (r *Runner) sendDuringTransferLock(queued store.QueuedMessage, stored int64
 	// A conversation that has run but has no thread to resume had it reset,
 	// and the new thread is handed what was said, project prompt included.
 	forkFrom, inherited := "", ""
+	moved := r.followMove(sess, provider, home)
 	handedOver := hasRun && sess.ProviderSessionID == ""
 	switch {
 	case !hasRun && sess.ProviderSessionID == "":
@@ -692,7 +698,7 @@ func (r *Runner) sendDuringTransferLock(queued store.QueuedMessage, stored int64
 	if forkFrom == "" {
 		r.claimProjectPrompt(sess, hasRun)
 	}
-	providerPrompt := withProjectPrompt(sess, hasRun && !handedOver, inherited+threadPreamble(sess, hasRun)+
+	providerPrompt := withProjectPrompt(sess, hasRun && !handedOver, moved+inherited+threadPreamble(sess, hasRun)+
 		attachments.Resolve(prompt, r.store.Dir()))
 	if sess.ProjectKind == "orchestrator" {
 		executable, err := os.Executable()
@@ -798,6 +804,7 @@ func (r *Runner) sendDuringTransferLock(queued store.QueuedMessage, stored int64
 		return nil, err
 	}
 
+	open.worktrees = worktrees.Linked(sess.ProjectPath)
 	events, err := provider.Run(ctx, agent.TurnRequest{
 		WorkDir:           sess.ProjectPath,
 		Prompt:            providerPrompt,
@@ -824,6 +831,10 @@ func (r *Runner) sendDuringTransferLock(queued store.QueuedMessage, stored int64
 		r.store.SetSessionStatus(sessionID, store.StatusError)
 		release()
 		return nil, err
+	}
+
+	if sess.MovedFrom != "" {
+		_ = r.store.SetSessionMoved(sessionID, sess.ProviderSessionID)
 	}
 
 	// consume owns the turn from here and keeps writing token counts into it,
@@ -1646,6 +1657,7 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 		}
 	}
 	r.leaveUntaken(sess, queued, open, held)
+	r.offerWorktree(sess, turn.ID, open.worktrees)
 
 	stats, _ := r.store.SessionStats(sess.ID)
 	done := Event{SessionID: sess.ID, ProjectID: sess.ProjectID, TurnID: turn.ID,

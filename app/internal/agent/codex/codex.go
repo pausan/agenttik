@@ -25,6 +25,12 @@ type Provider struct {
 
 func New() *Provider { return &Provider{} }
 
+// MoveConversation has nothing to do: every turn names its folder, and a
+// resumed thread takes the new one.
+func (p *Provider) MoveConversation(_ context.Context, _, id, _ string) (string, error) {
+	return id, nil
+}
+
 func (p *Provider) Name() string        { return "codex" }
 func (p *Provider) DisplayName() string { return "Codex" }
 

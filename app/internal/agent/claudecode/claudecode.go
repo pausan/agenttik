@@ -35,6 +35,12 @@ func (p *Provider) DisplayName() string { return "Claude Code" }
 // CanFork is true: `--resume <id> --fork-session` copies a conversation.
 func (p *Provider) CanFork() bool { return true }
 
+// MoveConversation has nothing to do: `--resume` finds a conversation from any
+// worktree of its repository, and goes on in the folder it is run from.
+func (p *Provider) MoveConversation(_ context.Context, _, id, _ string) (string, error) {
+	return id, nil
+}
+
 func (p *Provider) Efforts() []string {
 	return []string{"low", "medium", "high", "xhigh", "max"}
 }

@@ -246,6 +246,12 @@ func (p *Provider) Run(ctx context.Context, req agent.TurnRequest) (<-chan agent
 	return client.Run(ctx, req)
 }
 
+// MoveConversation lets a saved conversation carry on in another folder.
+func (p *Provider) MoveConversation(_ context.Context, _, id, workDir string) (string, error) {
+	client := direct.Client{HistoryDir: filepath.Join(p.dir, "sessions")}
+	return client.Move(id, workDir)
+}
+
 // Create validates a separate credential before publishing the connection.
 func (p *Provider) Create(ctx context.Context, name, key string) (*Provider, error) {
 	name, key = strings.TrimSpace(name), strings.TrimSpace(key)

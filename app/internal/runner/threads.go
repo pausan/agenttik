@@ -17,7 +17,7 @@ const maxInheritedText = 60_000
 // conversation it came from. A provider that can fork copies that
 // conversation, which keeps the tool results and files the agent saw and
 // leaves the original untouched. Any other provider, or a source on another
-// provider or account, is given the transcript as text. See
+// provider or account or one that has yet to run where it moved, is given the transcript as text. See
 // specs/092-threads.md.
 func (r *Runner) inherit(sess *store.Session, provider agent.Provider) (forkFrom, text string) {
 	sourceID := sess.ParentID
@@ -32,7 +32,7 @@ func (r *Runner) inherit(sess *store.Session, provider agent.Provider) (forkFrom
 		return "", ""
 	}
 	if forker, ok := provider.(agent.Forker); ok && forker.CanFork() && source.ProviderSessionID != "" &&
-		source.Provider == sess.Provider && source.AccountID == sess.AccountID {
+		source.MovedFrom == "" && source.Provider == sess.Provider && source.AccountID == sess.AccountID {
 		return source.ProviderSessionID, ""
 	}
 	var b strings.Builder

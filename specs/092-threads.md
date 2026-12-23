@@ -97,6 +97,9 @@ tab (`sessionID`, `detail`, `draft`), so the stream subscription includes
 them and `onSessionEvent`, `syncMessages` and the bubbles serve them
 unchanged. A thread's turns mark no task unread; when one ends, the parent's
 detail is re-read for its reply count. Thread bubbles cannot be edited.
+A follow-up the thread's running turn did not take is answered with the queue
+([083](083-background-tasks.md)). Prompts in a thread's queue are drawn dashed
+below its messages until their turn starts.
 `S.threadDraft` holds the quote and optional marked image attachment while
 its first question is written. `createThread` adds that attachment to the
 question with `withImages`; the HTTP shape remains the same.
@@ -117,6 +120,7 @@ parent's provider session staying put, a spawned task forking the thread, and
 the transcript fallback for both. Server tests cover validation, listing,
 reply counts, threads staying out of task lists, spawning, origin, edits and
 deletes. A browser test selects text, asks, follows up, reloads, opens the
-thread as a task, sends there and follows the link back. Image tests check
-relative coordinates, reverse drags, bounded canvas sizes, the actual uploaded
-circle pixels, provider attachment resolution, reloads, and SVG output selection.
+thread as a task, sends there and follows the link back. Another keeps a
+follow-up in the queue and lets it run. Image tests check relative coordinates,
+reverse drags, bounded canvas sizes, the actual uploaded circle pixels,
+provider attachment resolution, reloads, and SVG output selection.

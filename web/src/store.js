@@ -4417,7 +4417,16 @@ export async function sendThread(thread, prompt) {
   const echo = push(thread, "user", prompt);
   thread.detail.running = true;
   try {
-    startLocal(thread, "", await api("POST", `/api/sessions/${thread.sessionID}/messages`, { prompt }));
+    const turn = await api("POST", `/api/sessions/${thread.sessionID}/messages`, { prompt });
+    // The thread was already working, unseen here, and that turn did not take
+    // the prompt: it waits in the thread's queue, as in send.
+    if (turn?.queued) {
+      const at = thread.detail.messages.indexOf(echo);
+      if (at >= 0) thread.detail.messages.splice(at, 1);
+      thread.detail.queued = turn.queued;
+      return;
+    }
+    startLocal(thread, "", turn);
   } catch (e) {
     const at = thread.detail.messages.indexOf(echo);
     if (at >= 0) thread.detail.messages.splice(at, 1);

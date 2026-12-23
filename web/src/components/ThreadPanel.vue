@@ -117,6 +117,11 @@ function remove() {
       </template>
       <ApprovalCard v-for="a in approvals" :key="a.id" :session-id="thread.sessionID" :approval="a" />
       <p v-if="running" class="mb-2 text-xs text-dimmed" aria-label="Thread working">Working…</p>
+      <!-- A prompt the running turn did not take, or one waiting for a provider. -->
+      <div v-for="q in detail.queued" :key="q.id" class="mb-4 flex flex-col items-end" aria-label="Queued thread prompt">
+        <span class="mb-0.5 text-[11px] font-medium tracking-wider text-dimmed uppercase">Queued</span>
+        <div class="max-w-[85%] rounded-[var(--ui-radius)] border border-dashed border-default bg-elevated/50 px-3 py-2 whitespace-pre-wrap text-muted wrap-anywhere">{{ q.prompt }}</div>
+      </div>
 
       <form class="flex items-end gap-2" aria-label="Reply in thread" @submit.prevent="send">
         <UTextarea

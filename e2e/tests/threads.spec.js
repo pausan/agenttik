@@ -67,3 +67,44 @@ test("a passage can be asked about in a thread, which can become a task", async 
   await expect(page.getByRole("region", { name: "Thread: Why Paris?" })).toBeVisible();
   await expect(conversation(page)).toHaveCount(2);
 });
+
+/* A thread at work in another window can refuse a prompt this one sends. The
+   server then keeps it and answers with the queue, as the queue endpoint does. */
+test("a thread prompt kept in the queue shows as queued until it runs", async ({ page, agenttik }) => {
+  await addProject(page, REPO);
+  await openProject(page, REPO);
+  await newTask(page);
+  await pickModel(page);
+  await sendPrompt(page, "The capital of France is Paris.");
+  await expect(page.getByLabel("Turn usage")).toHaveCount(1);
+  const api = agenttik.url + "/api";
+  const [project] = await (await page.request.get(`${api}/projects`)).json();
+  const id = await conversation(page).last().getAttribute("data-message-id");
+  const [task] = await (await page.request.get(`${api}/sessions?window=all`)).json();
+  const created = await page.request.post(`${api}/sessions/${task.id}/threads`,
+    { data: { message_id: Number(id), quote: "Paris", prompt: "Why Paris?" } });
+  expect(created.ok()).toBe(true);
+  await page.reload();
+  await page.getByRole("button", { name: "Open thread: Why Paris?" }).click();
+  const thread = page.getByRole("region", { name: "Thread: Why Paris?" });
+  await expect(thread.getByLabel("Thread working")).toHaveCount(0);
+  await expect(thread.locator("[data-message-id]")).toHaveCount(2);
+
+  await page.request.patch(`${api}/projects/${project.id}`, { data: { queue_paused: true } });
+  await page.route(/\/api\/sessions\/[^/]+\/messages$/, (route) =>
+    route.continue({ url: route.request().url().replace(/messages$/, "queue") }));
+  await thread.getByRole("textbox", { name: "Thread reply" }).fill("And Lyon?");
+  await thread.getByRole("textbox", { name: "Thread reply" }).press("Enter");
+  const queued = thread.getByLabel("Queued thread prompt");
+  await expect(queued).toContainText("And Lyon?");
+  await expect(thread.getByText("And Lyon?", { exact: true })).toHaveCount(1);
+
+  // The server starts a kept prompt as Send now does, once the turn has ended.
+  const { id: threadID } = (await created.json()).thread;
+  const [row] = (await (await page.request.get(`${api}/sessions/${threadID}`)).json()).queued;
+  expect((await page.request.post(`${api}/sessions/${threadID}/queue/force`, { data: { queued_id: row.id } })).ok()).toBe(true);
+  await expect(queued).toHaveCount(0);
+  await expect(thread.locator("[data-message-id]")).toHaveCount(4);
+  await expect(thread.locator("[data-message-id]").last()).toContainText("And Lyon?");
+  await expect(thread.getByLabel("Thread working")).toHaveCount(0);
+});

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, defineAsyncComponent, nextTick, ref, watch } from "vue";
 
-import { S, createSchedule, contextWindow, enqueue, enterDoes, fail, hit, limitsKey, modeChoices, openScreen, openTerminal, refreshSubscriptionLimits, screenOffered, send, setModel, setTaskMode, setTaskPermission, providerOf, stopTurn } from "../store";
+import { S, createSchedule, contextWindow, enqueue, enterDoes, fail, hit, limitsKey, modeChoices, openScreen, openTerminal, projectByID, refreshSubscriptionLimits, screenOffered, send, setModel, setTaskMode, setTaskPermission, providerOf, stopTurn } from "../store";
 import { ago, tokens } from "../api";
 import Chord from "./Chord.vue";
 import ContextPane from "./ContextPane.vue";
@@ -129,7 +129,7 @@ const unstarted = computed(() => {
 });
 const startedMode = computed(() => (unstarted.value ? "" : S.detail?.session.mode_title || ""));
 const otherModes = computed(() => {
-  const project = S.projects.find((p) => p.id === S.detail?.session.project_id);
+  const project = projectByID(S.detail?.session.project_id);
   return S.modes.some((m) => m.id !== project?.mode_id);
 });
 const taskModes = computed(() =>

@@ -199,7 +199,7 @@ const menu = computed(() => [
     { label: "New file", icon: "i-lucide-file-plus", onSelect: () => ask("file") },
     { label: "New folder", icon: "i-lucide-folder-plus", onSelect: () => ask("folder") },
   ],
-  ...(!aimed.value.dir && S.changed.some((f) => f.path === aimed.value.path) ? [[{
+  ...(!aimed.value.dir && !S.look && S.changed.some((f) => f.path === aimed.value.path) ? [[{
     label: "Revert changes…",
     icon: "i-lucide-undo-2",
     color: "error",

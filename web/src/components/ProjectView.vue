@@ -377,6 +377,7 @@ async function doDelete() {
             :active="S.detail?.session.id === row.task.id"
             :archived="row.archived"
             :project-id="tab.projectID"
+            :session-id="row.archived ? 0 : row.task.id"
             :stoppable="row.task.status === 'running' || row.task.queue_count > 0"
             :archive="row.archived || (row.task.status !== 'running' && row.task.queue_count === 0)"
             deletable

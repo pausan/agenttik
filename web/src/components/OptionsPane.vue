@@ -5,6 +5,7 @@ import {
   S,
   fail,
   moveProject,
+  projectByID,
   removeProject,
   renameProject,
   setProjectArchived,
@@ -66,6 +67,10 @@ const runModes = [
 const runMode = computed(() =>
   runModes.find((m) => m.value === S.project?.project.run_mode) || runModes[0]);
 
+/* A worktree goes by its branch and lives where git put it, and it is archived,
+   moved or removed with its project. See specs/104-worktrees.md. */
+const worktree = computed(() => !!S.project?.project.parent_project_id);
+
 const name = ref("");
 const path = ref("");
 const confirming = ref(false);
@@ -110,9 +115,9 @@ async function remove() {
    only way to reach a turn and stop it. So it waits for the work to finish,
    the same rule a running task's own archive icon follows. */
 const busy = computed(() => {
-  const p = S.projects.find((candidate) => candidate.id === S.project?.project.id);
+  const p = projectByID(S.project?.project.id);
   if (!p) return false;
-  return (
+  return [p, ...(p.worktrees || [])].some((p) =>
     p.recent_sessions.some((task) => task.status === "running" || task.queue_count > 0) ||
     p.schedules.some((schedule) => schedule.running)
   );
@@ -121,7 +126,7 @@ const busy = computed(() => {
 
 <template>
   <div v-if="S.project">
-    <label class="mb-3 block text-xs font-medium text-muted">
+    <label v-if="!worktree" class="mb-3 block text-xs font-medium text-muted">
       Name
       <UInput
         v-model="name"
@@ -131,7 +136,7 @@ const busy = computed(() => {
       />
     </label>
 
-    <div class="mb-3 text-xs font-medium text-muted">
+    <div v-if="!worktree" class="mb-3 text-xs font-medium text-muted">
       <label for="project-folder">Folder</label>
       <div class="mt-1 flex gap-1">
         <UInput
@@ -172,7 +177,7 @@ const busy = computed(() => {
 
     <UButton block label="New task" @click="startTask(S.project.project)" />
 
-    <div v-if="destinations.length && S.project.project.kind !== 'orchestrator'" class="mt-3.5">
+    <div v-if="!worktree && destinations.length && S.project.project.kind !== 'orchestrator'" class="mt-3.5">
       <label for="move-project-profile" class="text-xs font-medium text-muted">Move to profile</label>
       <USelect
         id="move-project-profile"
@@ -201,6 +206,7 @@ const busy = computed(() => {
       <p v-if="moveError" role="alert" class="mt-1.5 text-xs text-error">{{ moveError }}</p>
     </div>
 
+    <template v-if="!worktree">
     <p class="mt-3.5 mb-1.5 text-xs text-dimmed">
       Archiving takes the project out of the sidebar and stops its schedules. Its tasks and
       history are kept — Settings › Projects brings it back.
@@ -223,6 +229,7 @@ const busy = computed(() => {
       </template>
     </p>
     <UButton block color="error" variant="soft" label="Remove project from agenttik" @click="confirming = true" />
+    </template>
 
     <UModal v-model:open="browsing" title="Project folder" :ui="{ content: 'max-w-lg' }">
       <template #body>

@@ -19,6 +19,7 @@ import { trackTaskAttention, reconcileTaskCompletions, syncTaskAttention } from 
 import { choiceOf, otherChoice, takeFollowUp, wakesAgent } from "./background-tasks.js";
 import { coversRead, drawLive, endLive as endLiveRow, missesProse, replaceTranscript } from "./live-prose.js";
 import { recordError } from "./diagnostics.js";
+import { allProjects, findProject, rootProject, worktreeRows } from "./worktrees.js";
 import { writeClipboard } from "./clipboard.js";
 import { api, apiURL, storage, clientStorage, diagnosticStorage, instanceKey, isRemoteConnection, setFlatScope } from "./api";
 import { isFlatView } from "./profiles.js";
@@ -137,6 +138,7 @@ export const S = reactive({
   /* The projects whose tasks are folded away in the sidebar. Held here rather
      than in the sidebar because Alt and the project's letter reaches it. */
   collapsedProjects: new Set(),
+  collapsedWorktrees: new Set(), // the same for the worktree rows inside one
   // Whether selecting a project folds every other one away. On unless it has
   // been turned off, so a window nobody has answered for shows one project's
   // tasks rather than eight projects' at once. From Settings, and unlike the
@@ -155,6 +157,15 @@ export const S = reactive({
   queuedEdit: 0, // counter the transcript watches, to open its last queued prompt
   taskStatsOpen: false,
   inspector: { panes: ["changed", "logs"], active: "changed" },
+  /* The project whose working tree the right panel shows while it is not the
+     current one: a worktree being looked at. 0 follows the view in front.
+     worktrees is the current repository's folders, empty while it has just
+     the one. newWorktree is what the New worktree dialog is open for. See
+     specs/104-worktrees.md. */
+  look: 0,
+  worktrees: [],
+  newWorktree: null, // { projectID, sessionID } of the task to move in, if any
+  branchPicker: false, // whether the Commits branch list is open
   changed: [],
   repositories: [],
   repository: "",
@@ -627,7 +638,7 @@ function loadTaskAttention() {
 }
 function reconcileProjectAttention() {
   if (reconcileTaskCompletions(S.unreadTasks, completedTasks,
-    S.projects.flatMap((project) => project.recent_sessions))) saveTaskAttention();
+    allProjects(S.projects).flatMap((project) => project.recent_sessions))) saveTaskAttention();
 }
 export function toggleTaskUnread(id) {
   if (S.unreadTasks[id]) delete S.unreadTasks[id];
@@ -740,7 +751,7 @@ function orderBySessionID(items, ids, idOf) {
 }
 
 function syncProjectSessionOrder(projectID, ids) {
-  const project = S.projects.find((p) => p.id === projectID);
+  const project = projectByID(projectID);
   if (project) {
     project.recent_sessions = orderBySessionID(project.recent_sessions, ids, (session) => session.id);
   }
@@ -771,7 +782,7 @@ export function moveTab(dragID, overID, after) {
   if (projectOfTab(S.tabs[from]) !== projectOfTab(S.tabs[to])) return;
   if (S.tabs[from].kind === "session") {
     const projectID = projectOfTab(S.tabs[from]);
-    const project = S.projects.find((p) => p.id === projectID);
+    const project = projectByID(projectID);
     if (!project) return;
     const fromSidebar = project.recent_sessions.findIndex((session) => session.id === S.tabs[from].sessionID);
     const toSidebar = project.recent_sessions.findIndex((session) => session.id === S.tabs[to].sessionID);
@@ -794,7 +805,7 @@ export function moveTab(dragID, overID, after) {
 export function persistTabOrder(id) {
   const tab = S.tabs.find((candidate) => candidate.id === id);
   if (tab?.kind !== "session") return;
-  const project = S.projects.find((p) => p.id === projectOfTab(tab));
+  const project = projectByID(projectOfTab(tab));
   if (project) reorderSidebarTasks(project, project.recent_sessions.map((session) => session.id));
 }
 
@@ -841,7 +852,7 @@ export function selectTab(id) {
 /* Alt+1 … Alt+9 selects a session by its top-to-bottom sidebar position and
    leaves the prompt ready for the next message, exactly as clicking it does. */
 export function selectTaskAt(n) {
-  const session = S.projects.find((project) => project.id === S.activeProjectID)?.recent_sessions[n - 1];
+  const session = projectByID(S.activeProjectID)?.recent_sessions[n - 1];
   if (!session) return;
   return pickTask(session.id);
 }
@@ -856,7 +867,11 @@ const ROW_ID = { project: "projectID", schedule: "scheduleID", session: "session
    what the eye reads. A project row opens its page, a job row its job and a
    task row the task. The tab in front only supplies where to start. */
 export function selectAdjacentSidebarRow(step) {
-  const rows = S.projects.flatMap((project) => [
+  const shown = S.projects.flatMap((project) => {
+    const { rows } = worktreeRows(project, S.activeProjectID);
+    return rows.length ? rows : [project];
+  });
+  const rows = shown.flatMap((project) => [
     { kind: "project", id: project.id },
     ...project.schedules.filter((s) => s.every !== "pinned").map((schedule) => ({ kind: "schedule", id: schedule.id })),
     ...project.recent_sessions.map((session) => ({ kind: "session", id: session.id })),
@@ -896,7 +911,7 @@ export async function switchProject(id) {
     // Nothing is in front while the view is fetched: the strip is already
     // this project's, and the tab that was showing belongs to the one left.
     S.activeTab = "";
-    const first = S.projects.find((p) => p.id === id)?.recent_sessions[0];
+    const first = projectByID(id)?.recent_sessions[0];
     if (first) await openTask(first.id);
     else await openProject(id);
   }
@@ -908,8 +923,21 @@ export async function switchProject(id) {
    switched to, back where it was left; the project already showing opens its
    page, which is the way back to the overview once a task is on top. */
 export function pickProject(id) {
+  return rootID(S.activeProjectID) === id ? openProject(id) : switchProject(lastFolderOf(id));
+}
+
+/* A worktree's own row goes to that folder exactly. */
+export function pickWorktree(id) {
   return S.activeProjectID === id ? openProject(id) : switchProject(id);
 }
+
+/* A project with worktrees comes back on the one it was left in. */
+const lastFolders = new Map();
+function lastFolderOf(id) {
+  const last = lastFolders.get(id);
+  return rootID(last) === id ? last : id;
+}
+watch(() => S.activeProjectID, (id) => { if (id) lastFolders.set(rootID(id), id); });
 
 /* Alt+A … Alt+H address the first eight projects by where they sit in the
    sidebar, so dragging one changes the letter that reaches it. The letter of
@@ -919,13 +947,19 @@ export function pickProject(id) {
 export function selectProjectAt(i) {
   const p = S.projects[i];
   if (!p) return;
-  if (S.activeProjectID === p.id) toggleProjectTasks(p.id);
-  else switchProject(p.id);
+  if (rootID(S.activeProjectID) === p.id) toggleProjectTasks(p.id);
+  else switchProject(lastFolderOf(p.id));
 }
 
 /* The chevron beside a project name, and Alt with its letter a second time. */
 export function toggleProjectTasks(id) {
   const collapsed = S.collapsedProjects;
+  if (collapsed.has(id)) collapsed.delete(id);
+  else collapsed.add(id);
+}
+
+export function toggleWorktreeTasks(id) {
+  const collapsed = S.collapsedWorktrees;
   if (collapsed.has(id)) collapsed.delete(id);
   else collapsed.add(id);
 }
@@ -951,8 +985,9 @@ export function setFoldOthers(on) {
 function foldOtherProjects(id) {
   if (!S.foldOthers || !id) return;
   const collapsed = S.collapsedProjects;
+  const root = rootID(id);
   collapsed.clear();
-  for (const p of S.projects) if (p.id !== id) collapsed.add(p.id);
+  for (const p of S.projects) if (p.id !== root) collapsed.add(p.id);
 }
 
 watch(() => S.activeProjectID, foldOtherProjects);
@@ -1041,7 +1076,12 @@ export async function closeTab(id, remember = true, force = false, cascade = tru
       // the next conversation is started from. Closing the page itself does
       // not bring it back — that one is deliberate.
       if (tab.kind !== "project" && projectID === S.activeProjectID) {
-        openProject(projectID, true);
+        // A worktree whose last task went has no row to come back to.
+        const project = projectByID(projectID);
+        if (project?.parent_project_id && !project.schedules.length &&
+          project.recent_sessions.every((session) => session.id === tab.sessionID)) {
+          switchProject(project.parent_project_id);
+        } else openProject(projectID, true);
       }
     }
   }
@@ -1113,10 +1153,21 @@ export function defaultProjectID() {
   return S.projects.find((p) => p.kind !== "orchestrator")?.id || 0;
 }
 
+/* projectByID finds a project or one of its worktrees; rootID names the
+   project either belongs to. See specs/104-worktrees.md. */
+export const projectByID = (id) => findProject(S.projects, id);
+export const rootID = (id) => rootProject(S.projects, id)?.id || 0;
+
 export function currentProjectID() {
   if (S.detail) return S.detail.session.project_id;
   if (S.project) return S.project.project.id;
   return S.activeProjectID;
+}
+
+/* workspaceProjectID is what the right panel reads: the worktree being
+   looked at, or the current project. */
+export function workspaceProjectID() {
+  return S.look || currentProjectID();
 }
 
 /* In the flat view the model picker, Settings and the screen follow the
@@ -1124,7 +1175,7 @@ export function currentProjectID() {
    or machine reads that profile's models and that machine's screen. See
    specs/100-flat-view.md. */
 function frontSource() {
-  return S.projects.find((p) => p.id === currentProjectID())?.source;
+  return projectByID(currentProjectID())?.source;
 }
 
 if (isFlatView) {
@@ -1295,23 +1346,30 @@ async function readProjects(read) {
   if (S.foldOthers) {
     const known = new Set(S.projects.map((project) => project.id));
     for (const p of projects) {
-      if (p.id !== S.activeProjectID && !known.has(p.id)) S.collapsedProjects.add(p.id);
+      if (!known.has(p.id) && p.id !== S.activeProjectID && !p.worktrees?.some((w) => w.id === S.activeProjectID)) S.collapsedProjects.add(p.id);
     }
   }
   // Changes can come from another window or the orchestrator. Remove views
   // whose project was hidden, archived or deleted there, just as a local
   // action does.
-  const visible = new Set(projects.map((p) => p.id));
+  const visible = new Set(allProjects(projects).map((p) => p.id));
   let detached = false;
-  for (const p of S.projects) {
-    if (!visible.has(p.id)) detached = detachProject(p.id) || detached;
+  let next = 0;
+  for (const p of allProjects(S.projects)) {
+    if (visible.has(p.id)) continue;
+    if (detachProject(p.id)) {
+      detached = true;
+      if (visible.has(p.parent_project_id)) next = p.parent_project_id;
+    }
   }
   S.projects = projects;
   // The API has identified the storage scope. Restore attention before
   // subscribing, so an early event cannot overwrite the saved baseline.
   loadTaskAttention();
   reconcileProjectAttention();
-  for (const project of S.projects) {
+  if (S.look && !visible.has(S.look)) S.look = 0;
+  refreshWorktrees();
+  for (const project of allProjects(S.projects)) {
     const tab = S.tabs.find((t) => t.kind === "project" && t.projectID === project.id);
     if (tab) {
       tab.data.project = project;
@@ -1320,7 +1378,8 @@ async function readProjects(read) {
     syncProjectSessionOrder(project.id, project.recent_sessions.map((session) => session.id));
   }
   resubscribe();
-  if (detached && !S.activeProjectID && defaultProjectID()) await switchProject(defaultProjectID());
+  next ||= defaultProjectID();
+  if (detached && !S.activeProjectID && next) await switchProject(next);
 }
 
 /* reorderProjects persists the sidebar order after it has already moved under
@@ -1452,7 +1511,7 @@ export async function addProject(path, name) {
 export async function removeProject(p) {
   try {
     await api("DELETE", "/api/projects/" + p.id);
-    const wasShowing = detachProject(p.id);
+    const wasShowing = detachFamily(p);
     await Promise.all([refreshProjects(), refreshSessions()]);
     if (wasShowing && defaultProjectID()) await switchProject(defaultProjectID());
   } catch (e) {
@@ -1461,11 +1520,11 @@ export async function removeProject(p) {
 }
 
 export async function moveProject(p, profileID) {
-  if (S.tabs.some((t) => projectOfTab(t) === p.id && isDirty(t))) {
+  if (S.tabs.some((t) => rootID(projectOfTab(t)) === p.id && isDirty(t))) {
     throw new Error("Save or discard this project's file edits before moving it.");
   }
   await api("POST", `/api/profiles/${encodeURIComponent(profileID)}/projects/${p.id}/move`);
-  const wasShowing = detachProject(p.id);
+  const wasShowing = detachFamily(p);
   await Promise.all([refreshProjects(), refreshSessions()]);
   if (wasShowing && defaultProjectID()) await switchProject(defaultProjectID());
 }
@@ -1480,9 +1539,15 @@ function detachProject(id) {
   const wasShowing = S.activeProjectID === id;
   if (wasShowing) S.activeProjectID = null;
   for (const t of [...S.tabs]) {
-    if (projectOfTab(t) === id) closeTab(t.id, false, true);
+    if (projectOfTab(t) === id || t.projectID === id) closeTab(t.id, false, true);
   }
   return wasShowing;
+}
+
+// A project's worktrees leave the sidebar with it.
+function detachFamily(p) {
+  const family = projectByID(p.id) || p;
+  return [family, ...(family.worktrees || [])].map((member) => detachProject(member.id)).some(Boolean);
 }
 
 /* setProjectArchived puts a project away, or brings it back. Unlike deleting,
@@ -1493,7 +1558,7 @@ function detachProject(id) {
 export async function setProjectArchived(p, archived) {
   try {
     await api("PATCH", "/api/projects/" + p.id, { archived });
-    const wasShowing = archived && detachProject(p.id);
+    const wasShowing = archived && detachFamily(p);
     await Promise.all([refreshProjects(), refreshSessions(), loadArchivedProjects()]);
     // Restoring the only project there is leaves nothing selected, and the
     // sidebar, the Tree and Ctrl+N all want one.
@@ -1521,7 +1586,7 @@ export async function loadHiddenProjects() {
 
 // Share one scan per project across its button and all task menus.
 export const projectQueueActions = computed(() => new Map(
-  S.projects.map((project) => [project.id, projectQueueAction(project)]),
+  allProjects(S.projects).map((project) => [project.id, projectQueueAction(project)]),
 ));
 
 export async function setProjectQueuePaused(project, queue_paused) {
@@ -1540,7 +1605,7 @@ export async function setProjectQueuePaused(project, queue_paused) {
 export async function setProjectHidden(p, hidden) {
   try {
     await api("PATCH", "/api/projects/" + p.id, { hidden });
-    const wasShowing = hidden && detachProject(p.id);
+    const wasShowing = hidden && detachFamily(p);
     await Promise.all([refreshProjects(), refreshSessions(), loadHiddenProjects()]);
     const next = hidden ? defaultProjectID() : p.id;
     if ((wasShowing || !S.activeProjectID) && next) await switchProject(next);
@@ -1574,11 +1639,13 @@ export async function resetOrchestratorPrompt() {
 }
 
 /* Every tab names its project: a file carries one of its own because the view
-   it was opened from can be closed while it stays open. */
+   it was opened from can be closed while it stays open. That is the project
+   whose strip holds the tab. A file of a worktree that is only being looked
+   at is read from there, by its projectID, but sits in the strip it was
+   opened from, its home. */
 function projectOfTab(t) {
-  if (t.kind === "project") return t.projectID;
   if (t.kind === "session") return t.detail.session.project_id;
-  return t.projectID || null;
+  return t.home || t.projectID || null;
 }
 
 export async function renameProject(p, name) {
@@ -1715,7 +1782,7 @@ export async function saveProjectPromptAsMode(p, title) {
    can open with: 0 is the project's mode, so that mode is not offered twice,
    and -1 is none, which only differs from 0 when the project has one. */
 export function modeChoices(projectID) {
-  const project = S.projects.find((p) => p.id === projectID);
+  const project = projectByID(projectID);
   const own = S.modes.find((m) => m.id === project?.mode_id);
   return [
     { label: own ? `${own.title} (project)` : "No mode", value: 0 },
@@ -2224,7 +2291,7 @@ export async function startCurrentTask() {
   const id = currentProjectID();
   const project = S.project?.project?.id === id
     ? S.project.project
-    : S.projects.find((p) => p.id === id);
+    : projectByID(id);
   if (!project) return fail(new Error("Open a project or session first."));
   return startTask(project);
 }
@@ -2497,7 +2564,7 @@ export function isOutsideProject(path) {
    of the working tree. */
 export function rawURL(tab, rev = "") {
   const at = rev ? `&rev=${encodeURIComponent(rev)}` : "";
-  return apiURL(`/api/projects/${projectOfTab(tab)}/raw?path=${encodeURIComponent(tab.path)}${at}`);
+  return apiURL(`/api/projects/${tab.projectID}/raw?path=${encodeURIComponent(tab.path)}${at}`);
 }
 
 /* htmlPreviewToken opens one preview root for the scripts of a page shown
@@ -2511,7 +2578,7 @@ export async function htmlPreviewToken(projectID, path) {
    ffmpeg from start seconds on. */
 export function videoURL(tab, convert = false, start = 0) {
   const from = convert ? `&transcode=1&start=${start.toFixed(3)}` : "";
-  return apiURL(`/api/projects/${projectOfTab(tab)}/video?path=${encodeURIComponent(tab.path)}${from}`);
+  return apiURL(`/api/projects/${tab.projectID}/video?path=${encodeURIComponent(tab.path)}${from}`);
 }
 
 export function isDirty(tab) {
@@ -2525,8 +2592,7 @@ export function isDirty(tab) {
    Preview for media; Changes explicitly requests Diff, even for an open tab. */
 /* side picks what Diff compares: "staged" is HEAD to the index, "unstaged"
    the index to the working tree, and nothing is HEAD to the working tree. */
-export async function openFile(path, pin = false, mode = isMedia(path) ? "preview" : "edit", side = "") {
-  const projectID = currentProjectID();
+export async function openFile(path, pin = false, mode = isMedia(path) ? "preview" : "edit", side = "", projectID = currentProjectID()) {
   await openFileIn(projectID, S.owner?.id || "", path, { pin, mode, side });
   const tab = S.tabs.find((t) => t.id === `file:${projectID}:${path}`);
   if (!tab) return;
@@ -2547,7 +2613,7 @@ export function openFileForEdit(path) {
    root in a transcript. Copying the full path uses the project root and its
    native separator, even if the browser runs on another OS. */
 export function resolveFileRef(path, basePath = "", fullPath = false) {
-  const root = S.projects.find((p) => p.id === currentProjectID())?.path || "";
+  const root = projectByID(currentProjectID())?.path || "";
   if (root && path.startsWith(root + "/")) path = path.slice(root.length + 1);
   else if (!path.startsWith("/") && basePath.includes("/")) path = basePath.slice(0, basePath.lastIndexOf("/") + 1) + path;
   if (path.startsWith("/")) return path;
@@ -2670,6 +2736,11 @@ async function loadFileTabIn(projectID, ownerID, path, opts = {}) {
   const { silent = false, commit = "", pin = false, line = 0, defer = false } = opts;
   if (!projectID) return null;
   const tabID = commit ? `file:${projectID}:${commit}:${path}` : `file:${projectID}:${path}`;
+  // A worktree's file open in the strip it was looked at from comes along
+  // once it is opened from another.
+  const home = opts.home || (projectID === S.look ? currentProjectID() : 0);
+  const open = S.tabs.find((t) => t.id === tabID);
+  if (open && (open.home || 0) !== home) Object.assign(open, { home, owner: ownerID });
   if (selectOpenFile(tabID, pin, line)) return null;
   const tab = reactive({
     id: tabID,
@@ -2677,6 +2748,7 @@ async function loadFileTabIn(projectID, ownerID, path, opts = {}) {
     label: path.split("/").pop(),
     owner: ownerID,
     projectID,
+    home,
     path,
     commit,
     side: commit ? "" : opts.side || "",
@@ -2728,7 +2800,7 @@ async function loadFileTabIn(projectID, ownerID, path, opts = {}) {
 /* loadFileTab fetches the view the tab is showing, once. The tab may not be
    open yet — a file that cannot be read opens no tab at all. */
 async function loadFileTab(tab) {
-  const id = projectOfTab(tab);
+  const id = tab.projectID;
   if (!id) return;
   const query = `path=${encodeURIComponent(tab.path)}`;
   if (tab.commit) {
@@ -2781,7 +2853,7 @@ async function loadFileTab(tab) {
    from the disk on its own. */
 function refreshPreviewTabs(projectID) {
   for (const tab of S.tabs) {
-    if (tab.kind !== "file" || tab.commit || tab.mode !== "preview" || projectOfTab(tab) !== projectID) continue;
+    if (tab.kind !== "file" || tab.commit || tab.mode !== "preview" || tab.projectID !== projectID) continue;
     if (tab.content === null || tab.binary || tab.partial || isDirty(tab) || isMedia(tab.path)) continue;
     api("GET", `/api/projects/${projectID}/file?path=${encodeURIComponent(tab.path)}`).then((f) => {
       if (f.binary || f.partial || f.version === tab.version || isDirty(tab)) return;
@@ -2799,6 +2871,7 @@ const isPicture = (path) => isImage(path) || /\.svg$/i.test(path);
 export const imageSteps = computed(() => {
   const tab = S.tab;
   if (tab?.kind !== "file" || tab.mode !== "preview" || tab.commit || !isPicture(tab.path)) return null;
+  if (tab.projectID !== currentProjectID()) return null; // S.tree lists another folder
   return imageNeighbours(S.tree, tab.path, isPicture);
 });
 
@@ -2879,7 +2952,7 @@ export function editFile(tab, text) {
    git is the only thing that knows what it now says. */
 export async function saveFile(tab) {
   if (!isDirty(tab) || tab.saving) return !isDirty(tab);
-  const id = projectOfTab(tab);
+  const id = tab.projectID;
   if (!id) return false;
   const content = tab.edited;
   tab.saving = true;
@@ -2973,6 +3046,7 @@ function savedTab(tab) {
       kind: tab.kind,
       owner: tab.owner,
       projectID: tab.projectID,
+      home: tab.home || 0,
       path: tab.path,
       commit: tab.commit || "",
       side: tab.side || "",
@@ -2986,7 +3060,7 @@ function savedTab(tab) {
    there was a temporary one have no flag, and a tab the user chose to keep is
    the safer reading of those. */
 function restoreOpts(tab) {
-  return { silent: true, commit: tab.commit || "", side: tab.side || "", pin: !tab.temp, defer: true };
+  return { silent: true, commit: tab.commit || "", side: tab.side || "", home: tab.home || 0, pin: !tab.temp, defer: true };
 }
 
 let restoringTabs = false;
@@ -3046,7 +3120,7 @@ async function restoreOpenTabs() {
     const loaded = await Promise.all(saved.tabs.map(loadSavedTab));
     selectAutomatically(() => {
       for (const show of loaded) show?.();
-      if (S.projects.some((p) => p.id === saved.activeProjectID)) {
+      if (projectByID(saved.activeProjectID)) {
         S.activeProjectID = saved.activeProjectID;
       }
       if (S.tabs.some((tab) => tab.id === saved.activeTab)) selectTab(saved.activeTab);
@@ -3116,14 +3190,16 @@ function workspaceTaskID() {
   return tab?.kind === "session" && !isArchived(tab.detail.session) ? tab.sessionID : "";
 }
 
+// A worktree looked at in passing leaves the task's own choice alone.
 function rememberRepository(repo) {
+  if (S.look) return;
   const taskID = workspaceTaskID();
   if (taskID) taskRepositories.set(taskID, repo);
   else projectRepository = repo;
 }
 
 function restoreRepository() {
-  const preferred = taskRepositories.get(workspaceTaskID()) ?? projectRepository;
+  const preferred = S.look ? "." : taskRepositories.get(workspaceTaskID()) ?? projectRepository;
   const repo = S.repositories.includes(preferred) ? preferred : S.repositories[0] || "";
   if (repo) rememberRepository(repo);
   if (repo === S.repository) return false;
@@ -3133,15 +3209,15 @@ function restoreRepository() {
 
 async function refreshRepositories() {
   const read = ++repositoriesRead;
-  const id = currentProjectID();
+  const id = workspaceProjectID();
   if (!id) return;
   try {
     const repos = await api("GET", `/api/projects/${id}/repositories`);
-    if (read !== repositoriesRead || currentProjectID() !== id) return;
+    if (read !== repositoriesRead || workspaceProjectID() !== id) return;
     S.repositories = repos;
     restoreRepository();
   } catch {
-    if (read === repositoriesRead && currentProjectID() === id) {
+    if (read === repositoriesRead && workspaceProjectID() === id) {
       S.repositories = [];
       setRepository("");
     }
@@ -3183,16 +3259,16 @@ export function refreshChanged() {
 }
 
 async function loadChanged() {
-  const id = currentProjectID();
+  const id = workspaceProjectID();
   const repo = S.repository;
   if (!id) return (S.changed = []);
   try {
     const changed = await api("GET", `/api/projects/${id}/changes?repo=${encodeURIComponent(repo)}`);
     // The watcher can fire this often, so a slow answer for the project we
     // just left must not replace the list of the one now in front.
-    if (currentProjectID() === id && S.repository === repo) setUnlessSame("changed", changed);
+    if (workspaceProjectID() === id && S.repository === repo) setUnlessSame("changed", changed);
   } catch {
-    if (currentProjectID() === id && S.repository === repo) S.changed = [];
+    if (workspaceProjectID() === id && S.repository === repo) S.changed = [];
   }
 }
 
@@ -3206,7 +3282,7 @@ function setUnlessSame(key, value) {
    is not a repository answers with an empty log, so there is nothing to
    special-case here. */
 export async function refreshLog() {
-  const id = currentProjectID();
+  const id = workspaceProjectID();
   const repo = S.repository;
   const graph = S.logGraph;
   if (!id) return (S.log = EMPTY_LOG());
@@ -3214,9 +3290,9 @@ export async function refreshLog() {
     const log = await api("GET", `/api/projects/${id}/log?repo=${encodeURIComponent(repo)}&graph=${graph}`);
     // A slow request for the project we just left must not replace the log of
     // the one now in front.
-    if (currentProjectID() === id && S.repository === repo && S.logGraph === graph) setUnlessSame("log", log);
+    if (workspaceProjectID() === id && S.repository === repo && S.logGraph === graph) setUnlessSame("log", log);
   } catch {
-    if (currentProjectID() === id && S.repository === repo && S.logGraph === graph) S.log = EMPTY_LOG();
+    if (workspaceProjectID() === id && S.repository === repo && S.logGraph === graph) S.log = EMPTY_LOG();
   }
 }
 
@@ -3233,13 +3309,13 @@ export async function toggleCommit(hash) {
   S.logOpen = hash;
   const repo = S.repository;
   if (S.logFiles[hash]) return;
-  const id = currentProjectID();
+  const id = workspaceProjectID();
   if (!id) return;
   try {
     const detail = await api("GET", `/api/projects/${id}/commit?hash=${hash}&repo=${encodeURIComponent(repo)}`);
-    if (currentProjectID() === id && S.repository === repo) S.logFiles[hash] = detail.files;
+    if (workspaceProjectID() === id && S.repository === repo) S.logFiles[hash] = detail.files;
   } catch (e) {
-    if (currentProjectID() !== id || S.repository !== repo) return;
+    if (workspaceProjectID() !== id || S.repository !== repo) return;
     if (S.logOpen === hash) S.logOpen = "";
     fail(e);
   }
@@ -3249,7 +3325,7 @@ export async function toggleCommit(hash) {
    kind of tab a working-tree diff does, fixed to the Diff view: there is
    nothing to edit in a commit that has already been made. */
 export function openCommitFile(hash, path, pin = false) {
-  return openFileIn(currentProjectID(), S.owner?.id || "", path, { commit: hash, pin });
+  return openFileIn(workspaceProjectID(), S.owner?.id || "", path, { commit: hash, pin });
 }
 
 /* One listing is read at a time. Asking while one is out — a build's burst of
@@ -3316,6 +3392,140 @@ function clearTree() {
   S.treeIgnored = [];
   S.treeDirs = [];
   S.treeTruncated = false;
+}
+
+/* ------------------------------------------------------------- worktrees */
+
+/* A repository can be checked out in several folders. Looking at one only
+   turns the right panel to it; working in one gives it a row in the sidebar,
+   which is a project of its own to everything else here. See
+   specs/104-worktrees.md. */
+
+/* Read again whenever the project list is, which is whenever a turn starts or
+   ends. A repository with one folder, as most have, costs no request. */
+export const refreshWorktrees = debounce(async () => {
+  const root = rootProject(S.projects, currentProjectID());
+  if (!root?.worktree_count) return void (S.worktrees = []);
+  try {
+    const list = (await api("GET", `/api/projects/${root.id}/worktrees`)) || [];
+    if (rootID(currentProjectID()) === root.id) S.worktrees = list.filter((w) => !w.missing);
+  } catch {
+    if (rootID(currentProjectID()) === root.id) S.worktrees = [];
+  }
+}, 100);
+
+/* folderOf gives a listed worktree the project it is known by, opening it on
+   first use. */
+async function folderOf(worktree, projectID = currentProjectID()) {
+  if (worktree.project_id) return worktree.project_id;
+  const opened = await api("POST", `/api/projects/${projectID}/worktrees`, { path: worktree.path });
+  await refreshProjects();
+  return opened.project_id;
+}
+
+export async function lookAtWorktree(worktree) {
+  try {
+    const from = currentProjectID();
+    const id = await folderOf(worktree);
+    if (currentProjectID() === from) S.look = id === from ? 0 : id;
+  } catch (e) {
+    fail(e);
+  }
+}
+
+/* Work here: a task there, which is what puts the worktree in the sidebar. */
+export async function workInFolder(id) {
+  const project = projectByID(id);
+  if (!project) return;
+  if (project.recent_sessions.length) await switchProject(id);
+  else await startTask(project);
+}
+
+/* createWorktree makes one with a new branch. A task it was made for moves
+   in; otherwise a new task opens there. */
+export async function createWorktree({ projectID, sessionID }, fields) {
+  const made = await api("POST", `/api/projects/${projectID}/worktrees`, fields);
+  await refreshProjects();
+  if (made.warning) fail(new Error(made.warning));
+  if (sessionID) await moveTaskTo(sessionID, made.project_id);
+  else await workInFolder(made.project_id);
+}
+
+/* removeWorktree answers how many uncommitted files stand in the way, or 0
+   once the folder is gone. */
+export async function removeWorktree(worktree, force) {
+  const answer = await api("DELETE", `/api/projects/${currentProjectID()}/worktrees`, { path: worktree.path, force });
+  if (answer?.confirmForce) return answer.changed;
+  S.look = 0;
+  await Promise.all([refreshProjects(), refreshLog()]);
+  return 0;
+}
+
+/* moveTaskTo puts an idle task in another worktree of its project. Its
+   conversation goes on from there; files stay where they are. */
+export async function moveTaskTo(sessionID, projectID) {
+  try {
+    const session = await api("POST", `/api/projects/${projectID}/move-task`, { session_id: sessionID });
+    const tab = S.tabs.find((t) => t.kind === "session" && t.sessionID === sessionID);
+    if (tab) {
+      takeSession(tab, session);
+      syncMessages(tab, true);
+    }
+    await refreshProjects();
+    S.collapsedWorktrees.delete(projectID);
+    await openTask(sessionID);
+    reloadProjects();
+  } catch (e) {
+    fail(e);
+  }
+}
+
+export async function moveTaskToWorktree(sessionID, worktree, projectID) {
+  try {
+    await moveTaskTo(sessionID, await folderOf(worktree, projectID));
+  } catch (e) {
+    fail(e);
+  }
+}
+
+/* The sidebar's "more worktrees" line: the branch list names them all. */
+export async function showWorktrees(projectID) {
+  if (rootID(S.activeProjectID) !== projectID) await switchProject(lastFolderOf(projectID));
+  S.inspector.active = "logs";
+  S.branchPicker = true;
+}
+
+/* Where a task could move: the folders of its repository besides its own.
+   Those of a project not in front are only known once opened. */
+export function moveTargets(projectID) {
+  const root = rootProject(S.projects, projectID);
+  if (!root?.worktree_count && !root?.worktrees?.length) return [];
+  const listed = rootID(currentProjectID()) === root.id && S.worktrees.length
+    ? S.worktrees.filter((w) => !w.external)
+    : allProjects([root]).filter((p) => !p.missing).map((p) => ({ project_id: p.id, branch: p.branch, path: p.path }));
+  return listed.filter((w) => w.project_id !== projectID);
+}
+
+/* takeSession replaces what a tab knows of its task. One that moved to
+   another worktree takes its tab along: into that folder's context slot when
+   it is in front, off the strip otherwise. The files opened from it belong
+   to the folder it left. */
+function takeSession(tab, session) {
+  const from = projectOfTab(tab);
+  tab.detail.session = session;
+  if (projectOfTab(tab) === from) return;
+  for (const other of S.tabs) if (other.owner === tab.id) other.owner = "";
+  if (S.activeTab === tab.id) return setContextTab(tab);
+  keepDraft(tab);
+  S.tabs = S.tabs.filter((other) => other !== tab);
+  resubscribe();
+}
+
+export async function dismissWorktreeOffer() {
+  const tab = S.owner;
+  if (tab?.kind !== "session") return;
+  tab.detail.session.worktree_offer = "";
+  await api("PATCH", "/api/sessions/" + tab.sessionID, { worktree_offer: "" }).catch(fail);
 }
 
 /* --------------------------------------------------------- editing files */
@@ -3443,17 +3653,24 @@ export function hasInspector() {
   return S.owner?.kind !== "schedule";
 }
 
+// Looking at a worktree lasts until another task or project comes forward.
+// Before the watch below, so that one sees both change at once.
+watch([currentProjectID, workspaceTaskID], () => { S.look = 0; }, { flush: "sync" });
+
 watch(
-  [currentProjectID, workspaceTaskID],
-  ([id], [previousID]) => {
-    if (id === previousID) {
+  [currentProjectID, workspaceTaskID, () => S.look],
+  ([id, , look], [previousID, , previousLook]) => {
+    if (id === previousID && look === previousLook) {
       if (restoreRepository()) Promise.all([refreshChanged(), refreshLog()]).catch(fail);
       return;
     }
-    projectRepository = "";
+    if (id !== previousID) {
+      projectRepository = "";
+      S.treeFilter = "";
+      refreshWorktrees();
+    }
     S.repositories = [];
     setRepository("");
-    S.treeFilter = "";
     S.logFilter = "";
     refreshInspector().catch(fail);
   },
@@ -3473,10 +3690,11 @@ function subscriptionURL() {
   // Every project, not just the ones with a page open: the sidebar draws a
   // dot per task, and a task loses its tab as soon as another replaces it, so
   // the turn events that move its dot can only come from its project.
-  const projects = S.projects.map((p) => p.id);
+  const projects = allProjects(S.projects).map((p) => p.id);
   // The project in front is also the one whose folder the server watches for
   // us: only its files are on screen, so only its files are worth following.
-  const shown = currentProjectID();
+  // A worktree being looked at is on screen beside it.
+  const shown = [...new Set([currentProjectID(), S.look])].filter(Boolean).join(",");
   const params = new URLSearchParams();
   if (sessions.length) params.set("sessions", sessions.join(","));
   if (projects.length) params.set("projects", projects.join(","));
@@ -3493,7 +3711,7 @@ function subscriptionURL() {
    on its own: two tabs can share a project, and switching between them opens
    no tab at all. Watching from here rather than beside refreshInspector keeps
    the stream's triggers together, and runs after `stream` exists. */
-watch(currentProjectID, () => resubscribe());
+watch([currentProjectID, () => S.look], () => resubscribe());
 
 /* resubscribe reopens the stream when the set of open tabs changes, and does
    nothing when it has not. */
@@ -3558,9 +3776,11 @@ function onEvent(msg) {
   // The working tree moved on disk: from a turn, an editor, or a git command
   // in a terminal. Either way what is on screen is now out of date.
   if (msg.event?.type === "files_changed") {
-    if (msg.project_id === currentProjectID()) {
+    if (msg.project_id === workspaceProjectID()) {
       refreshChanged();
       refreshLog();
+    }
+    if (msg.project_id === currentProjectID()) {
       // A folder too large to list is not followed: re-reading it is the
       // listing at its most expensive, and in a folder that size something
       // is always changing.
@@ -3592,7 +3812,7 @@ function onEvent(msg) {
     if (!msg.session || isArchived(msg.session)) taskRepositories.delete(msg.session_id);
     if (msg.session) {
       if (tab) {
-        tab.detail.session = { ...tab.detail.session, ...msg.session };
+        takeSession(tab, { ...tab.detail.session, ...msg.session });
         tab.label = tabLabel(msg.session);
         syncMessages(tab, true);
       }
@@ -3837,6 +4057,7 @@ async function syncMessages(tab, preserveLive = false) {
     // the task waiting, so the status comes back with the queue that explains
     // it. See specs/045-provider-outage-retry.md.
     tab.detail.session.status = detail.session.status;
+    tab.detail.session.worktree_offer = detail.session.worktree_offer;
     tab.detail.running = detail.running;
     if (tab.detail.accepts_prompts !== detail.accepts_prompts) {
       tab.detail.accepts_prompts = tab.detail.waiting = detail.accepts_prompts;
@@ -3941,7 +4162,7 @@ function claimProjectPrompt(tab) {
   ) {
     return false;
   }
-  const project = S.projects.find((p) => p.id === session.project_id);
+  const project = projectByID(session.project_id);
   if (!project) return false;
   const modeID = session.mode_id || project.mode_id || 0;
   const mode = modeID > 0 ? S.modes.find((m) => m.id === modeID) : null;

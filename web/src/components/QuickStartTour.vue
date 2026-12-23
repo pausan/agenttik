@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from "vue";
-import { S, copyText } from "../store";
+import { S, copyText, projectByID } from "../store";
 import { isMobile } from "../ui";
 import { connectedAccounts, insertTourPrompt, PRACTICE_REPO, TOUR_STEPS } from "../quick-start";
 
@@ -28,7 +28,7 @@ const index = computed(() => Math.max(0, TOUR_STEPS.findIndex((step) => step.id 
 const step = computed(() => TOUR_STEPS[index.value]);
 const connected = computed(() => connectedAccounts(S.providers));
 const canInsert = computed(() => !!S.detail?.session && !!S.owner && !S.owner.draft?.trim() && !S.owner.imageUploads);
-const project = computed(() => S.projects.find((p) => p.id === S.detail?.session.project_id));
+const project = computed(() => projectByID(S.detail?.session.project_id));
 
 function move(offset) {
   stepID.value = TOUR_STEPS[Math.max(0, Math.min(TOUR_STEPS.length - 1, index.value + offset))].id;

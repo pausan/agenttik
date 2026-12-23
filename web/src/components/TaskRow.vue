@@ -10,7 +10,7 @@
    to tell two tasks apart, so hovering the row shows its opening prompt. */
 import { computed, nextTick, ref } from "vue";
 
-import { S, projectQueueActions, setProjectQueuePaused } from "../store";
+import { S, moveTargets, moveTaskToWorktree, projectByID, projectQueueActions, rootID, setProjectQueuePaused } from "../store";
 import { taskDot } from "../task-attention.js";
 import { TASK_FLAGS, nextDot, taskFlag } from "../task-flags.js";
 import StatusDot from "./StatusDot.vue";
@@ -53,6 +53,8 @@ const props = defineProps({
   approval: Boolean,
   stoppable: Boolean,
   projectId: { type: Number, default: 0 },
+  // Given where the task can move to another worktree of its project.
+  sessionId: { type: Number, default: 0 },
   // How long the task has been left alone, such as "3d", or "" while recent.
   // Only the sidebar passes it. null keeps the row as other lists draw it:
   // no label, and every control always in view. See specs/103-task-age.md.
@@ -61,7 +63,7 @@ const props = defineProps({
 
 const emit = defineEmits(["select", "stop", "toggle-archive", "delete", "rename", "editing", "open-job", "toggle-unread", "flag"]);
 
-const project = computed(() => S.projects.find((p) => p.id === props.projectId));
+const project = computed(() => projectByID(props.projectId));
 const backgroundLabel = computed(() => {
   const tasks = props.background === 1 ? "1 background task running" : `${props.background} background tasks running`;
   return props.acceptsPrompts ? `${tasks} · you can keep writing` : tasks;
@@ -78,6 +80,24 @@ function cycle() {
   if (unread !== !!props.unread) emit("toggle-unread");
 }
 
+/* The other folders of the project's repository, and none for a project with
+   just the one. A running task has its files open where it is. See
+   specs/104-worktrees.md. */
+const moveMenu = computed(() => {
+  const targets = props.sessionId ? moveTargets(props.projectId) : [];
+  if (!targets.length) return [];
+  if (props.stoppable) return [{ label: "Move to (stop the task first)", icon: "i-lucide-folder-input", disabled: true }];
+  return [{ label: "Move to", icon: "i-lucide-folder-input", children: [
+    ...targets.map((w) => ({
+      label: w.branch || w.path,
+      description: w.path,
+      icon: "i-lucide-folder-git-2",
+      onSelect: () => moveTaskToWorktree(props.sessionId, w, props.projectId),
+    })),
+    { label: "New worktree…", icon: "i-lucide-git-branch-plus", onSelect: () => { S.newWorktree = { projectID: rootID(props.projectId), sessionID: props.sessionId }; } },
+  ] }];
+});
+
 const menu = computed(() => [
   { label: "Open task", icon: "i-lucide-message-square", onSelect: () => emit("select") },
   { label: props.unread ? "Mark read" : "Mark unread", icon: props.unread ? "i-lucide-mail-open" : "i-lucide-mail", onSelect: () => emit("toggle-unread") },
@@ -90,6 +110,7 @@ const menu = computed(() => [
     onUpdateChecked: (on) => emit("flag", on ? f.value : ""),
   })) },
   { label: "Rename task", icon: "i-lucide-pencil", onSelect: edit },
+  ...moveMenu.value,
   ...(props.job ? [{ label: "Open scheduled job", icon: "i-lucide-calendar", onSelect: () => emit("open-job") }] : []),
   ...(queueAction.value ? [{
     label: queueAction.value.label,

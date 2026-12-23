@@ -19,6 +19,7 @@ import { beginDrag } from "../drag";
 import { primaryChord } from "../platform";
 import Transcript from "./Transcript.vue";
 import PromptBar from "./PromptBar.vue";
+import WorktreeOffer from "./WorktreeOffer.vue";
 import StatusDot from "./StatusDot.vue";
 import PageFind from "./PageFind.vue";
 import TreeActionModal from "./TreeActionModal.vue";
@@ -303,7 +304,10 @@ const badge = computed(() => {
     <!-- A file carries its own bar, and a terminal or a screen is one. The
          prompt box belongs to a conversation, and under any of those it is
          only in the way. -->
-    <PromptBar @navigate-message="transcript?.navigateMessage($event)" v-if="S.detail && current?.kind !== 'file' && current?.kind !== 'terminal' && current?.kind !== 'screen'" />
+    <template v-if="S.detail && current?.kind !== 'file' && current?.kind !== 'terminal' && current?.kind !== 'screen'">
+      <WorktreeOffer />
+      <PromptBar @navigate-message="transcript?.navigateMessage($event)" />
+    </template>
     <TreeActionModal v-model:action="action" />
   </main>
 </template>

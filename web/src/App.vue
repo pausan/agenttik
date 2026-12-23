@@ -11,6 +11,7 @@ import {
   init,
   openFile,
   openTerminal,
+  projectByID,
   reopenClosedTab,
   selectAdjacentSidebarRow,
   selectAdjacentTab,
@@ -45,6 +46,7 @@ const CommandPaletteModal = defineAsyncComponent(() => import("./components/Comm
 const GoToFileModal = defineAsyncComponent(() => import("./components/GoToFileModal.vue"));
 const UnsavedModal = defineAsyncComponent(() => import("./components/UnsavedModal.vue"));
 const ChoiceMismatchModal = defineAsyncComponent(() => import("./components/ChoiceMismatchModal.vue"));
+const NewWorktreeModal = defineAsyncComponent(() => import("./components/NewWorktreeModal.vue"));
 const QuickStartTour = defineAsyncComponent(() => import("./components/QuickStartTour.vue"));
 const tour = ref({ open: false, step: "welcome" });
 function startTour() {
@@ -83,7 +85,7 @@ const mobile = ref(media.matches);
 const projectsOpen = ref(false);
 const workspaceOpen = ref(false);
 const viewportHeight = ref();
-const activeProject = computed(() => S.projects.find((p) => p.id === S.activeProjectID));
+const activeProject = computed(() => projectByID(S.activeProjectID));
 const drawerUI = {
   content: "mobile-drawer w-[calc(100%-2rem)] max-w-sm",
   header: "min-h-14 p-3",
@@ -111,6 +113,12 @@ function changeLayout() {
   mobile.value = media.matches;
   closePanels();
   resizeViewport();
+}
+
+async function showWorkspace() {
+  closePanels();
+  await nextTick();
+  workspaceOpen.value = mobile.value;
 }
 
 async function showSidebar(which, path = "") {
@@ -291,6 +299,7 @@ onUnmounted(() => {
               ref="mobileSideBar"
               class="mobile-sidebar flex-1"
               @navigate="closePanels"
+              @workspace="showWorkspace"
               @add-project="openAddProject"
               @setup="openSettings('general')"
               @shortcuts="openSettings('shortcuts')"
@@ -352,6 +361,7 @@ onUnmounted(() => {
 
     <UnsavedModal v-if="S.closing" />
     <ChoiceMismatchModal v-if="S.mismatch" />
+    <NewWorktreeModal v-if="S.newWorktree" />
     <AddProjectModal v-if="addProjectLoaded" v-model:open="addProject" :tour-active="tour.open" />
     <SettingsModal v-if="settings" v-model:open="settings" v-model:section="settingsSection" :tour-active="tour.open" @start-tour="startTour" />
     <QuickStartTour v-if="tour.open" v-model:step="tour.step" :setup-open="settings || addProject" :mobile="mobile" @close="tour.open = false" />

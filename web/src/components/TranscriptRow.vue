@@ -17,6 +17,10 @@ const hasThreads = computed(() => props.row.message?.id &&
 <template>
   <ToolGroup v-if="row.tools" :tools="row.tools" />
   <BackgroundTask v-else-if="row.message.role === 'background'" :message="row.message" :now="now" />
+  <!-- Where a task moved to another worktree. See specs/104-worktrees.md. -->
+  <div v-else-if="row.message.role === 'moved'" class="mb-4 flex items-center gap-3 text-xs text-dimmed" aria-label="Task moved">
+    <span class="h-px min-w-4 flex-1 bg-accented" /><span class="min-w-0 break-all">Moved to <span class="font-mono">{{ row.message.content }}</span>. The conversation continues.</span><span class="h-px min-w-4 flex-1 bg-accented" />
+  </div>
   <Message v-else :message="row.message" />
   <MessageThreads v-if="hasThreads" :message-id="row.message.id" :threads="threads" />
   <TurnOutputs v-if="row.outputs" :outputs="row.outputs" :project-id="S.detail.session.project_id" :message-id="row.message?.id || 0" />

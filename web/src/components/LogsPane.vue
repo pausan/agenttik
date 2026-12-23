@@ -1,8 +1,8 @@
 <script setup>
 /* Commit history with an optional topology graph and branch/tag refs. */
-import { computed, ref, watch } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 
-import { S, copyText, openCommitFile, toggleCommit, currentProjectID, refreshLog, refreshChanged, refreshTree } from "../store";
+import { S, copyText, openCommitFile, toggleCommit, lookAtWorktree, rootID, workspaceProjectID, refreshLog, refreshChanged, refreshTree, refreshWorktrees } from "../store";
 import { api } from "../api";
 import { fuzzy, segments } from "../fuzzy";
 import { commitGraph, graphColor, graphX, graphPath } from "../commitGraph";
@@ -30,12 +30,32 @@ const blocked = computed(() => !!busy.value || !!S.log.operation);
 watch(() => [S.log.branch, S.log.branches], () => {
   if (!targets.value.includes(target.value)) target.value = "";
 });
-const branches = computed(() => branchOptions(S.log.branches, S.log.remoteBranches, branchSearch.value));
+/* Worktrees are the project's own repository's, not those of one nested in
+   it. The list is read less often than the log, which knows better what is
+   checked out in the folder on screen. */
+const here = computed(() => S.repository === "." ? S.worktrees.find((w) => w.project_id === workspaceProjectID()) : null);
+const worktrees = computed(() => here.value
+  ? S.worktrees.map((w) => w === here.value ? { ...w, branch: S.log.branch || w.branch } : w) : []);
+const looking = computed(() => worktrees.value.length > 1 && !here.value.own);
+const NEW_WORKTREE = { label: "New worktree…", value: "new-worktree", icon: "i-lucide-git-branch-plus" };
+const branches = computed(() => [
+  ...branchOptions(S.log.branches, S.log.remoteBranches, branchSearch.value, worktrees.value),
+  ...(S.repository === "." && !branchSearch.value ? [[NEW_WORKTREE]] : []),
+]);
+const branchValue = computed(() => worktrees.value.length > 1 ? `worktree:${here.value.path}`
+  : S.log.branch ? `refs/heads/${S.log.branch}` : null);
+onUnmounted(() => { S.branchPicker = false; });
 function selectBranch(value) {
+  if (value === NEW_WORKTREE.value) {
+    S.newWorktree = { projectID: rootID(workspaceProjectID()) };
+    return;
+  }
+  const worktree = branches.value.flat().find(item => item.value === value)?.worktree;
+  if (worktree) return lookAtWorktree(worktree);
   const item = branches.value.flat().find(item => item.value === value);
   if (item) act("switch", item.branch, [], "", { remote: item.remote });
 }
-watch(() => [currentProjectID(), S.repository], () => {
+watch(() => [workspaceProjectID(), S.repository], () => {
   remoteCleanup.value = null;
   pushConfirmation.value = null;
   forceConfirmation.value = null;
@@ -54,9 +74,9 @@ const actions = [
 ];
 async function act(action, branch = S.log.branch, remotes = [], hash = "", options = {}) {
   if (busy.value || (!branch && !["continue", "abort", "checkout", "fetch", "tag", "delete-tag", "push-tag", "push-branch"].includes(action))) return;
-  const id = currentProjectID();
+  const id = workspaceProjectID();
   const repo = S.repository;
-  const stillHere = () => id === currentProjectID() && repo === S.repository;
+  const stillHere = () => id === workspaceProjectID() && repo === S.repository;
   busy.value = action;
   resolving.value = options.resolve ? branch : "";
   error.value = "";
@@ -95,7 +115,10 @@ async function act(action, branch = S.log.branch, remotes = [], hash = "", optio
     // The action has answered. Slow remote refreshes must not keep it spinning.
     busy.value = resolving.value = "";
     // Refresh failures too: Git may have completed part of an operation.
-    if (stillHere()) await Promise.all([refreshLog(), refreshChanged(), refreshTree()]);
+    if (stillHere()) {
+      refreshWorktrees();
+      await Promise.all([refreshLog(), refreshChanged(), refreshTree()]);
+    }
   }
 }
 // Cancelling needs no request: the server already put everything back.
@@ -207,7 +230,7 @@ const menu = computed(() => [[
     disabled: !!busy.value,
     onSelect: () => act("delete-tag", S.log.branch, [], "", { name }),
   })),
-], [
+], S.look ? [] : [
   {
     label: "Show in tree",
     icon: "i-lucide-folder-tree",
@@ -221,12 +244,13 @@ const menu = computed(() => [[
   <div class="flex min-h-0 flex-col gap-2">
     <div class="flex shrink-0 items-center gap-1">
       <USelectMenu
-        :model-value="S.log.branch ? `refs/heads/${S.log.branch}` : null"
+        v-model:open="S.branchPicker"
+        :model-value="branchValue"
         v-model:search-term="branchSearch"
         :items="branches"
         value-key="value"
         ignore-filter
-        icon="i-lucide-git-branch"
+        :icon="looking ? 'i-lucide-folder-git-2' : 'i-lucide-git-branch'"
         :placeholder="S.log.head ? 'detached' : 'no branch'"
         aria-label="Current branch"
         :search-input="{ placeholder: 'Search branches…' }"

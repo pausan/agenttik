@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import TreeActionModal from "./TreeActionModal.vue";
 import { useBatches } from "../batches";
 import { ROW_BUTTON } from "../ui";
-import { S, currentProjectID, fail, openFile, revertFile } from "../store";
+import { S, workspaceProjectID, fail, openFile, revertFile } from "../store";
 
 const emit = defineEmits(["show-in-tree"]);
 
@@ -21,7 +21,7 @@ const props = defineProps({
 // A build can change thousands of files; rows past the first batch wait for a click.
 const { visible, more, showMore } = useBatches(() => props.files, {
   whole: 250,
-  reset: () => `${currentProjectID()}\0${S.repository}`,
+  reset: () => `${workspaceProjectID()}\0${S.repository}`,
 });
 
 const action = ref(null);
@@ -31,7 +31,7 @@ function aim(e) {
 }
 
 function revert(path) {
-  action.value = { kind: "revert", path, projectID: currentProjectID(), repository: S.repository };
+  action.value = { kind: "revert", path, projectID: workspaceProjectID(), repository: S.repository };
 }
 
 /* The row's revert button asks on itself: the first click turns it red, the
@@ -52,7 +52,7 @@ function revertClick(path) {
     return;
   }
   armed.value = "";
-  revertFile(path, currentProjectID(), S.repository).catch(fail);
+  revertFile(path, workspaceProjectID(), S.repository).catch(fail);
 }
 
 const menu = computed(() => [
@@ -60,7 +60,7 @@ const menu = computed(() => [
     label: "Rename",
     icon: "i-lucide-pencil",
     disabled: props.disabled || !aimed.value || props.files.find((f) => f.path === aimed.value)?.status === "D",
-    onSelect: () => { action.value = { kind: "rename", path: aimed.value, projectID: currentProjectID() }; },
+    onSelect: () => { action.value = { kind: "rename", path: aimed.value, projectID: workspaceProjectID() }; },
   }] : []),
   ...(props.allowRevert && S.changed.some((f) => f.path === aimed.value) ? [{
     label: "Revert changes…",
@@ -69,12 +69,13 @@ const menu = computed(() => [
     disabled: props.disabled,
     onSelect: () => revert(aimed.value),
   }] : []),
-  {
+  // The Tree stays on the folder being worked in.
+  ...(S.look ? [] : [{
     label: "Show in tree",
     icon: "i-lucide-folder-tree",
     disabled: !aimed.value,
     onSelect: () => emit("show-in-tree", aimed.value),
-  },
+  }]),
 ]);
 </script>
 
@@ -88,8 +89,8 @@ const menu = computed(() => [
             type="button"
             class="flex min-w-0 flex-1 select-none items-center gap-1.5 rounded-[var(--ui-radius)] px-1.5 py-0.5 text-left font-mono text-xs hover:bg-elevated hover:text-highlighted"
             :data-path="f.path"
-            @click="openFile(f.path, false, 'diff', side)"
-            @dblclick="openFile(f.path, true, 'diff', side)"
+            @click="openFile(f.path, false, 'diff', side, workspaceProjectID())"
+            @dblclick="openFile(f.path, true, 'diff', side, workspaceProjectID())"
           >
             <span v-if="f.status" class="w-5 shrink-0 text-primary">{{ f.status }}</span>
             <span class="path-clip truncate"><span>{{ f.path }}</span></span>

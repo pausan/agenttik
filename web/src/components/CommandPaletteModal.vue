@@ -5,6 +5,7 @@
 import { computed, ref, watch } from "vue";
 
 import { allProfiles, isCurrentProfile, loadProfiles, switchProfile } from "../profiles";
+import { allProjects } from "../worktrees.js";
 import { fuzzy, fuzzyAny, segments } from "../fuzzy";
 
 import {
@@ -14,6 +15,8 @@ import {
   isModelChoiceVisible,
   modelAccountLabel,
   pickProject,
+  pickWorktree,
+  projectByID,
   openScreen,
   openTask,
   providerOf,
@@ -73,16 +76,21 @@ const navigation = computed(() => [
 ]);
 
 const projectItems = computed(() =>
-  S.projects.map((project) => ({
+  allProjects(S.projects).map((project) => project.parent_project_id ? {
+    label: `${projectByID(project.parent_project_id)?.name} › ${project.branch || project.name}`,
+    description: project.path,
+    icon: "i-lucide-folder-git-2",
+    onSelect: () => choose(() => pickWorktree(project.id)),
+  } : {
     label: project.name,
     description: project.path,
     icon: "i-lucide-folder",
     onSelect: () => choose(() => pickProject(project.id)),
-  })),
+  }),
 );
 
 const activeTasks = computed(() =>
-  S.projects.flatMap((project) =>
+  allProjects(S.projects).flatMap((project) =>
     project.recent_sessions.map((session) => ({
       label: session.title || "Untitled task",
       description: project.name,

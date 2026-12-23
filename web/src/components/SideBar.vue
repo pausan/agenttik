@@ -20,15 +20,22 @@ import {
   setTaskArchived,
   setTaskFlag,
   toggleTaskUnread,
+  moveTaskTo,
+  pickWorktree,
+  projectByID,
+  rootID,
   setProjectHidden,
+  showWorktrees,
   setProjectQueuePaused,
   projectQueueActions,
   stopTask,
   toggleProjectTasks,
+  toggleWorktreeTasks,
 } from "../store";
 import { isMobile, SEGMENTED } from "../ui";
 import { beginDrag } from "../drag";
 import { projectDot } from "../task-attention";
+import { strongestDot, worktreeRows } from "../worktrees.js";
 import { taskAge } from "../task-age.js";
 import { sourceLabel } from "../profiles";
 import FileTree from "./FileTree.vue";
@@ -38,11 +45,16 @@ import ScheduleRow from "./ScheduleRow.vue";
 import TaskRow from "./TaskRow.vue";
 import StatusDot from "./StatusDot.vue";
 
-const emit = defineEmits(["add-project", "setup", "shortcuts", "navigate"]);
+const emit = defineEmits(["add-project", "setup", "shortcuts", "navigate", "workspace"]);
 
 async function navigate(action, id) {
   await action(id);
   emit("navigate");
+}
+
+async function listWorktrees(id) {
+  await showWorktrees(id);
+  emit("workspace");
 }
 
 const tab = ref("projects");
@@ -84,10 +96,11 @@ async function editCurrent() {
   const schedule = S.owner?.kind === "schedule" ? S.owner : null;
   const session = schedule ? null : S.detail?.session;
   const projectID = schedule ? schedule.projectID : session?.project_id;
-  const project = S.projects.find((p) => p.id === projectID);
+  const project = projectByID(projectID);
   if (!project) return;
   show("projects");
-  if (folded(project)) toggleProjectTasks(project.id);
+  S.collapsedProjects.delete(rootID(projectID));
+  S.collapsedWorktrees.delete(projectID);
   await nextTick();
   if (schedule) scheduleRows.get(schedule.scheduleID)?.edit();
   else taskRows.get(session.id)?.edit();
@@ -112,6 +125,11 @@ const ageOf = (s) => s.status === "running" || s.queue_count > 0 ? "" : taskAge(
 /* Folded projects live in the store, since Alt and a project's letter folds
    it as well as the chevron does. */
 const folded = (p) => S.collapsedProjects.has(p.id);
+const foldedWorktree = (p) => S.collapsedWorktrees.has(p.id);
+
+const groups = computed(() => new Map(S.projects.map((p) => [p.id, worktreeRows(p, S.activeProjectID)])));
+// What git says of each folder, known for the project in front.
+const states = computed(() => new Map(S.worktrees.filter((w) => w.project_id).map((w) => [w.project_id, w])));
 
 /* The first eight rows answer to Alt and a letter, so the letter is where the
    row is, and dragging a project changes it. */
@@ -136,7 +154,7 @@ const projectMenu = (p) => [
    One pass over the selected project keeps every sidebar row aligned. */
 const numbers = computed(() => {
   const found = new Map();
-  const project = S.projects.find((candidate) => candidate.id === S.activeProjectID);
+  const project = projectByID(S.activeProjectID);
   project?.recent_sessions.slice(0, TAB_CHORDS).forEach((task, i) => {
     found.set(task.id, i + 1);
   });
@@ -149,8 +167,9 @@ const numbers = computed(() => {
 const taskNumber = (project, task) =>
   S.activeProjectID === project.id ? numbers.value.get(task.id) || 0 : 0;
 
+const dotOf = (project) => projectDot(project, S.unreadTasks, S.approvals);
 const projectDots = computed(() => new Map(
-  S.projects.map((project) => [project.id, projectDot(project, S.unreadTasks, S.approvals)]),
+  S.projects.map((project) => [project.id, strongestDot([project, ...(project.worktrees || [])].map(dotOf))]),
 ));
 
 /* The schedule tab in front, so its sidebar row is highlighted the way an
@@ -170,13 +189,17 @@ function onProjectStart(e, id) {
   });
 }
 
-function onTaskStart(e, projectID) {
+/* A task can also be dropped on another worktree of its project, which moves
+   it there. A running one only takes a new place in its list. */
+function onTaskStart(e, projectID, task) {
+  const idle = task.status !== "running" && !task.queue_count;
+
   beginDrag(e, (from, to) => {
-    const project = S.projects.find((p) => p.id === projectID);
+    const project = projectByID(projectID);
     if (!project) return;
     project.recent_sessions.splice(to, 0, ...project.recent_sessions.splice(from, 1));
     reorderSidebarTasks(project, project.recent_sessions.map((s) => s.id));
-  });
+  }, { into: idle && ((id) => moveTaskTo(task.id, id)) });
 }
 </script>
 
@@ -217,7 +240,7 @@ function onTaskStart(e, projectID) {
             <div
               :draggable="p.kind !== 'orchestrator'"
               class="sidebar-project mb-0.5 flex items-start gap-1 rounded-[var(--ui-radius)] px-1.5 py-1"
-              :class="[S.activeProjectID === p.id ? 'bg-primary/10' : 'hover:bg-elevated', p.kind === 'orchestrator' ? 'cursor-default' : 'cursor-grab active:cursor-grabbing']"
+              :class="[S.activeProjectID === p.id && !groups.get(p.id).rows.length ? 'bg-primary/10' : 'hover:bg-elevated', p.kind === 'orchestrator' ? 'cursor-default' : 'cursor-grab active:cursor-grabbing']"
               @dragstart="onProjectStart($event, p.id)"
             >
               <button
@@ -249,7 +272,7 @@ function onTaskStart(e, projectID) {
                   >
                   <span
                     class="min-w-0 flex-1 truncate font-semibold"
-                    :class="S.activeProjectID === p.id ? 'text-primary' : 'text-highlighted'"
+                    :class="rootID(S.activeProjectID) === p.id ? 'text-primary' : 'text-highlighted'"
                   >{{ p.name }}</span>
                   <UIcon
                     v-if="p.kind === 'orchestrator'"
@@ -277,6 +300,18 @@ function onTaskStart(e, projectID) {
                 @click.stop="setProjectQueuePaused(p, projectQueueActions.get(p.id).paused)"
               />
               <UButton
+                v-if="groups.get(p.id).rows.length || groups.get(p.id).more"
+                type="button"
+                size="xs"
+                color="neutral"
+                variant="ghost"
+                icon="i-lucide-git-branch-plus"
+                class="mt-0.5 shrink-0"
+                title="Add worktree"
+                aria-label="Add worktree"
+                @click.stop="S.newWorktree = { projectID: p.id }"
+              />
+              <UButton
                 type="button"
                 size="xs"
                 color="neutral"
@@ -289,54 +324,125 @@ function onTaskStart(e, projectID) {
               />
             </div>
           </UContextMenu>
-          <ScheduleRow
-            v-for="sched in folded(p) ? [] : p.schedules"
-            :key="'sched' + sched.id"
-            :ref="(el) => setScheduleRow(sched.id, el)"
-            :schedule="sched"
-            :active="activeSchedule === sched.id"
-            @select="navigate(openSchedule, sched.id)"
-            @toggle-paused="setSchedulePaused(sched, !sched.paused)"
-            @toggle-archive="setScheduleArchived(sched, true)"
-            @rename="renameSchedule(sched, $event)"
-          />
-          <div
-            v-if="!folded(p)"
-            v-for="(s, j) in p.recent_sessions"
-            :key="s.id"
-            :class="renaming === s.id ? '' : 'cursor-grab active:cursor-grabbing'"
-            :draggable="renaming !== s.id"
-            :data-drag-index="j"
-            @dragstart.stop="onTaskStart($event, p.id)"
-          >
-            <TaskRow
-              :ref="(el) => setTaskRow(s.id, el)"
-              :title="s.title"
-              :prompt="s.prompt"
-              :status="s.status"
-              :unread="S.unreadTasks[s.id] || 0"
-              @toggle-unread="toggleTaskUnread(s.id)"
-              :flag="s.flag"
-              @flag="setTaskFlag(s, $event)"
-              :queued="s.queue_count"
-              :background="s.background_tasks || 0"
-              :accepts-prompts="!!s.accepts_prompts"
-              :approval="!!S.approvals[s.id]"
-              :active="S.detail?.session.id === s.id"
-              :number="taskNumber(p, s)"
-              :job="s.schedule_id"
-              :project-id="p.id"
-              :age="ageOf(s)"
-              :stoppable="s.status === 'running' || s.queue_count > 0"
-              :archive="s.status !== 'running' && s.queue_count === 0"
-              @stop="stopTask(s.id)"
-              @select="navigate(pickTask, s.id)"
-              @open-job="navigate(openSchedule, s.schedule_id)"
-              @toggle-archive="setTaskArchived(s, true)"
-              @rename="renameTask(s, $event)"
-              @editing="renaming = $event ? s.id : ''"
-            />
-          </div>
+          <!-- Once a worktree is in use, each folder has a row of its own with
+               its tasks under it; before that they sit right under the
+               project. See specs/104-worktrees.md. -->
+          <template v-if="!folded(p)">
+            <div
+              v-for="w in groups.get(p.id).rows.length ? groups.get(p.id).rows : [p]"
+              :key="'folder' + w.id"
+              :data-worktree="groups.get(p.id).rows.length ? w.id : null"
+              :data-worktree-of="groups.get(p.id).rows.length ? p.id : null"
+              class="rounded-[var(--ui-radius)]"
+            >
+              <div
+                v-if="groups.get(p.id).rows.length"
+                class="sidebar-worktree mb-px flex items-center gap-1 rounded-[var(--ui-radius)] px-1.5 py-1"
+                :class="S.activeProjectID === w.id ? 'bg-primary/10' : 'hover:bg-elevated'"
+              >
+                <button
+                  type="button"
+                  class="shrink-0"
+                  :title="`${foldedWorktree(w) ? 'Expand' : 'Collapse'} tasks`"
+                  :aria-expanded="!foldedWorktree(w)"
+                  @click="toggleWorktreeTasks(w.id)"
+                >
+                  <UIcon :name="foldedWorktree(w) ? 'i-lucide-chevron-right' : 'i-lucide-chevron-down'" class="block size-3.5 text-dimmed" />
+                </button>
+                <button
+                  type="button"
+                  class="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  :title="w.missing ? `${w.path} is no longer there` : w.path"
+                  @click="navigate(pickWorktree, w.id)"
+                >
+                  <UIcon :name="w.missing ? 'i-lucide-folder-x' : w === p ? 'i-lucide-folder' : 'i-lucide-folder-git-2'" class="size-3.5 shrink-0 text-dimmed" />
+                  <span
+                    class="min-w-0 flex-1 truncate"
+                    :class="[S.activeProjectID === w.id ? 'text-primary' : 'text-default', { 'line-through': w.missing }]"
+                  >{{ w.branch || w.name }}</span>
+                  <span v-if="states.get(w.id)?.changed" class="shrink-0 text-[11px] text-dimmed tabular-nums">{{ states.get(w.id).changed }} changed</span>
+                  <span
+                    v-if="states.get(w.id)?.ahead || states.get(w.id)?.behind"
+                    class="shrink-0 text-[11px] text-dimmed tabular-nums"
+                    :title="`${states.get(w.id).ahead} commits ahead of the main branch, ${states.get(w.id).behind} behind`"
+                  >{{ states.get(w.id).ahead ? `↑${states.get(w.id).ahead}` : "" }}{{ states.get(w.id).behind ? ` ↓${states.get(w.id).behind}` : "" }}</span>
+                  <StatusDot v-if="foldedWorktree(w) && dotOf(w)" :status="dotOf(w)" />
+                </button>
+                <UButton
+                  v-if="w !== p && projectQueueActions.get(w.id)"
+                  type="button"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  :icon="projectQueueActions.get(w.id).icon"
+                  class="shrink-0"
+                  :title="projectQueueActions.get(w.id).hint"
+                  :aria-label="projectQueueActions.get(w.id).label"
+                  @click="setProjectQueuePaused(w, projectQueueActions.get(w.id).paused)"
+                />
+              </div>
+              <div v-if="!groups.get(p.id).rows.length || !foldedWorktree(w)" :class="{ 'pl-3': groups.get(p.id).rows.length }">
+              <ScheduleRow
+                v-for="sched in w.schedules"
+                :key="'sched' + sched.id"
+                :ref="(el) => setScheduleRow(sched.id, el)"
+                :schedule="sched"
+                :active="activeSchedule === sched.id"
+                @select="navigate(openSchedule, sched.id)"
+                @toggle-paused="setSchedulePaused(sched, !sched.paused)"
+                @toggle-archive="setScheduleArchived(sched, true)"
+                @rename="renameSchedule(sched, $event)"
+              />
+              <div
+                v-for="(s, j) in w.recent_sessions"
+                :key="s.id"
+                :class="renaming === s.id ? '' : 'cursor-grab active:cursor-grabbing'"
+                :draggable="renaming !== s.id"
+                :data-drag-index="j"
+                @dragstart.stop="onTaskStart($event, w.id, s)"
+              >
+                <TaskRow
+                  :ref="(el) => setTaskRow(s.id, el)"
+                  :title="s.title"
+                  :prompt="s.prompt"
+                  :status="s.status"
+                  :unread="S.unreadTasks[s.id] || 0"
+                  @toggle-unread="toggleTaskUnread(s.id)"
+                  :flag="s.flag"
+                  @flag="setTaskFlag(s, $event)"
+                  :queued="s.queue_count"
+                  :background="s.background_tasks || 0"
+                  :accepts-prompts="!!s.accepts_prompts"
+                  :approval="!!S.approvals[s.id]"
+                  :active="S.detail?.session.id === s.id"
+                  :number="taskNumber(w, s)"
+                  :job="s.schedule_id"
+                  :project-id="w.id"
+                  :session-id="s.id"
+                  :age="ageOf(s)"
+                  :stoppable="s.status === 'running' || s.queue_count > 0"
+                  :archive="s.status !== 'running' && s.queue_count === 0"
+                  @stop="stopTask(s.id)"
+                  @select="navigate(pickTask, s.id)"
+                  @open-job="navigate(openSchedule, s.schedule_id)"
+                  @toggle-archive="setTaskArchived(s, true)"
+                  @rename="renameTask(s, $event)"
+                  @editing="renaming = $event ? s.id : ''"
+                />
+              </div>
+              </div>
+            </div>
+            <button
+              v-if="groups.get(p.id).more"
+              type="button"
+              class="flex w-full items-center gap-1.5 rounded-[var(--ui-radius)] px-1.5 py-1 text-left text-xs text-dimmed hover:bg-elevated hover:text-primary"
+              title="Show them in the branch list"
+              @click="listWorktrees(p.id)"
+            >
+              <UIcon name="i-lucide-folder-git-2" class="size-3.5 shrink-0" />
+              {{ groups.get(p.id).more }} more {{ groups.get(p.id).more === 1 ? "worktree" : "worktrees" }}
+            </button>
+          </template>
         </div>
         <!-- The orchestrator is there from the first launch; it is not a
              project of the user's own. -->

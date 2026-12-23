@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api } from "../api";
-import { S, currentProjectID, refreshChanged, refreshLog } from "../store";
+import { S, workspaceProjectID, refreshChanged, refreshLog } from "../store";
 import FileList from "./FileList.vue";
 import { ROW_BUTTON } from "../ui";
 
@@ -9,7 +9,7 @@ const emit = defineEmits(["show-in-tree"]);
 const staged = computed(() => S.changed.filter((f) => f.staged));
 const unstaged = computed(() => S.changed.filter((f) => f.unstaged));
 const expanded = ref(true);
-const messageKey = computed(() => JSON.stringify([currentProjectID(), S.repository]));
+const messageKey = computed(() => JSON.stringify([workspaceProjectID(), S.repository]));
 function setMessage(key, text) {
   if (text) S.commitDrafts[key] = text;
   else delete S.commitDrafts[key];
@@ -22,7 +22,7 @@ const busy = ref(false);
 const error = ref("");
 const generating = ref(false);
 let contextVersion = 0;
-watch(() => [currentProjectID(), S.repository], () => {
+watch(() => [workspaceProjectID(), S.repository], () => {
   contextVersion++;
   error.value = "";
 }, { flush: "sync" });
@@ -33,7 +33,7 @@ async function generateMessage() {
   busy.value = generating.value = true;
   error.value = "";
   try {
-    const result = await api("POST", `/api/projects/${currentProjectID()}/commit-message?repo=${encodeURIComponent(S.repository)}`, {
+    const result = await api("POST", `/api/projects/${workspaceProjectID()}/commit-message?repo=${encodeURIComponent(S.repository)}`, {
     });
     if (version === contextVersion) message.value = result.message;
   } catch (e) {
@@ -44,7 +44,7 @@ async function generateMessage() {
 }
 async function act(action, path) {
   if (busy.value) return;
-  const id = currentProjectID();
+  const id = workspaceProjectID();
   const repo = S.repository;
   const key = messageKey.value;
   const submitted = message.value;
@@ -58,12 +58,12 @@ async function act(action, path) {
       setMessage(key, "");
     }
   } catch (e) {
-    if (id === currentProjectID() && repo === S.repository) error.value = e.message;
+    if (id === workspaceProjectID() && repo === S.repository) error.value = e.message;
   } finally {
     // Only the Git request keeps the controls busy, not the remote reads.
     busy.value = false;
     // Failed hooks or Git commands may still have changed the checkout.
-    if (id === currentProjectID() && repo === S.repository) {
+    if (id === workspaceProjectID() && repo === S.repository) {
       await Promise.all([refreshChanged(), refreshLog()]);
     }
   }

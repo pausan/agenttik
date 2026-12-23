@@ -276,3 +276,26 @@ test("the flat view shows and moves the same worktrees", async ({ page, repo, ag
   await finished(page, 2);
   await expect(inspector(page).getByText(path)).toBeVisible();
 });
+
+test("a task whose folder was deleted can still move out of it", async ({ page, repo }) => {
+  const path = repo.add("login");
+  await addProject(page, repo.root);
+  await openProject(page, repo.root);
+  await startWith(page, "Left behind");
+  await sidebar(page).locator(".task-row").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Move to" }).hover();
+  await page.getByRole("menuitem", { name: /feat\/login/ }).click();
+  await expect(rows(page)).toHaveCount(2);
+
+  await rm(path, { recursive: true });
+  await page.reload();
+  const lost = rows(page).nth(1);
+  await expect(lost.getByTitle(`${path} is no longer there`)).toBeVisible();
+  await folder(page, "Left behind").locator(".task-row").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Move to" }).hover();
+  await page.getByRole("menuitem", { name: /^main/ }).click();
+  await expect(page.getByLabel("Task moved")).toHaveCount(2);
+  await expect(rows(page)).toHaveCount(0);
+  await sendPrompt(page, "Back home");
+  await finished(page, 2);
+});

@@ -1,6 +1,7 @@
 # Settings sections and editable shortcuts
 
-Enqueue is `Enter`; `Ctrl+Enter` sends. On macOS the primary modifier is `Cmd`,
+Enqueue is `Enter`; `Ctrl+Enter` sends, stopping a turn in the way
+([012](012-task-queue.md)). On macOS the primary modifier is `Cmd`,
 so the same binding is `Cmd+Enter`. The platform is detected on the client,
 never on the server: a Linux client connected to a macOS host keeps Ctrl,
 and a macOS client connected to Linux keeps Cmd. Explicitly recorded bindings

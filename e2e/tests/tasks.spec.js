@@ -372,6 +372,35 @@ test("a second prompt queues behind a running turn and runs in order", async ({ 
   await expect(page.getByText("Queued", { exact: true })).toHaveCount(0);
 });
 
+/* Send does in one press what Enqueue and then Force send do: it stops the
+   turn in the way and runs next, ahead of prompts already waiting. */
+test("sending while the agent is busy stops its turn and runs the prompt next", async ({ page }) => {
+  await addProject(page);
+  await openProject(page);
+  await newTask(page);
+  await pickModel(page);
+  await sendPrompt(page, "@wait 60000\nNever said.");
+  await expect(page.getByText("running", { exact: true })).toBeVisible();
+  await expect(page.getByText("to force send", { exact: true })).toBeVisible();
+  const prompt = page.getByPlaceholder("Ask the agent…");
+  await prompt.fill("Queued earlier.");
+  await prompt.press("Enter");
+  await expect(page.getByLabel("Queued prompt", { exact: true })).toHaveCount(1);
+
+  await sendPrompt(page, "@wait 500\nUrgent answer.");
+  await expect(prompt).toHaveValue("");
+  const text = (value) => page.locator("main").getByText(value, { exact: true });
+  await expect(text("Urgent answer.")).toBeVisible();
+  await expect(text("Queued earlier.")).toHaveCount(2);
+  await expect(page.getByLabel("Queued prompt", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Agent working")).toHaveCount(0);
+  await expect(text("Never said.")).toHaveCount(0);
+  expect(await text("Urgent answer.").evaluate((node, next) =>
+    !!(node.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING),
+  await text("Queued earlier.").first().elementHandle())).toBe(true);
+  await expect(page.getByText("to send", { exact: true })).toBeVisible();
+});
+
 test("deleting a queued prompt keeps the running turn, other prompts and draft", async ({ page, agenttik }) => {
   await addProject(page);
   await openProject(page);

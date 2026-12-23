@@ -132,6 +132,12 @@ export function otherChoice(detail, wanted) {
   return running;
 }
 
+/* stopsTurn says sending a prompt now has to stop the running turn: it has
+   started no background task, so it takes no prompts. */
+export function stopsTurn(detail) {
+  return !!detail?.running && !detail.accepts_prompts;
+}
+
 /* wakesAgent says an event shows the main agent at work again, between
    replies of a turn that waits on background tasks. A background subagent's
    tool calls do not: it works while the main agent waits. */

@@ -31,8 +31,8 @@ Three details keep the optimistic bubble honest:
   going whenever a second prompt was refused as busy. It now goes back to what
   it was.
 
-Marking the session running on the keypress also disables Send, so a second
-Enter during the round trip cannot start a second turn.
+The box is emptied on the keypress, so a second Enter during the round trip
+has nothing to send.
 
 The pending queue row has no server id, so its controls stay disabled until the
 response replaces it. A started event claims the pending row directly, while a

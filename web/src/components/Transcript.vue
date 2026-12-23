@@ -16,7 +16,7 @@ import {
   updateQueuedPrompt,
 } from "../store";
 import { turnSummaries } from "../api";
-import { durationLabel, otherChoice, runningTaskCount, waitingLabel } from "../background-tasks";
+import { durationLabel, otherChoice, runningTaskCount, stopsTurn, waitingLabel } from "../background-tasks";
 import { messageTime } from "../message-time";
 import { tabScroll, vTabScroll } from "../tab-scroll";
 import ApprovalCard from "./ApprovalCard.vue";
@@ -241,10 +241,8 @@ const queued = computed(() => [
   ...(S.detail?.queued || []),
   ...(S.detail?.pendingQueued || []),
 ]);
-const forcing = ref(0);
-/* The word on the button that was pressed. The turn it cancels ends before
-   the new one starts, which would flip a busy button to "Send now". */
-const forcingLabel = ref("");
+/* The prompt being sent now, from its button or by Send in the prompt bar. */
+const forcing = computed(() => S.detail?.forcing?.id || 0);
 const changing = ref(0);
 const deleting = ref(0);
 const editing = ref(0); // id of the queued prompt whose text is being edited, 0 for none
@@ -256,7 +254,7 @@ const saving = ref(false);
    cannot: a provider takes one prompt at a time, that turn is cancelled to
    make room, and the stronger word says so. A turn that has started
    background tasks takes the prompt as it is, so that is "Send now" too. */
-const forceStops = computed(() => !!S.detail?.running && !S.detail?.accepts_prompts);
+const forceStops = computed(() => stopsTurn(S.detail));
 const sendNowLabel = computed(() => (forceStops.value ? "Force send" : "Send now"));
 const sendNowHint = computed(() =>
   forceStops.value
@@ -379,14 +377,10 @@ function chooseQueuedModel(q, choice) {
 
 async function force(q) {
   if (q.pending) return;
-  forcing.value = q.id;
-  forcingLabel.value = sendNowLabel.value;
   try {
     await forceQueued(q.id);
   } catch {
     /* forceQueued has already shown the failure */
-  } finally {
-    forcing.value = 0;
   }
 }
 
@@ -673,7 +667,7 @@ watch(
               color="warning"
               variant="ghost"
               size="xs"
-              :label="forcing === q.id ? forcingLabel : sendNowText(q)"
+              :label="forcing === q.id ? S.detail.forcing.label : sendNowText(q)"
               :loading="forcing === q.id"
               :disabled="q.pending || forcing !== 0 || changing !== 0 || deleting !== 0 || editing !== 0"
               :title="sendNowTitle(q)"

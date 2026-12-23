@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { addLiveRow, durationLabel, otherChoice, promptState, runningTaskCount, sameChoice, sameGroup, takeFollowUp, taskSeconds, upsertBackgroundMessage, waitingLabel, wakesAgent } from "./background-tasks.js";
+import { addLiveRow, durationLabel, otherChoice, promptState, runningTaskCount, sameChoice, sameGroup, stopsTurn, takeFollowUp, taskSeconds, upsertBackgroundMessage, waitingLabel, wakesAgent } from "./background-tasks.js";
 
 test("a task starts after current prose and updates without moving or splitting later prose", () => {
   const before = { role: "assistant", content: "Starting tests", streaming: true };
@@ -147,4 +147,11 @@ test("two choices on one subscription of one provider share a group", () => {
   assert.equal(sameGroup(work, { provider: "claude", account_id: 2, model: "opus", effort: "high" }), false);
   assert.equal(sameGroup(work, { provider: "codex", account_id: 1, model: "opus" }), false);
   assert.equal(sameGroup({ provider: "claude" }, { provider: "claude", account_id: 0 }), true);
+});
+
+test("sending stops a running turn only when it takes no prompts", () => {
+  assert.equal(stopsTurn({ running: true, accepts_prompts: false }), true);
+  assert.equal(stopsTurn({ running: true, accepts_prompts: true }), false);
+  assert.equal(stopsTurn({ running: false }), false);
+  assert.equal(stopsTurn(null), false);
 });

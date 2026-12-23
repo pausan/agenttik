@@ -16,7 +16,7 @@ import { projectQueueAction } from "./project-queue.js";
 import { DEFAULT_SCHEDULE, scheduleRecurrence } from "./schedules.js";
 import { createTaskSounds, TASK_SOUNDS_KEY } from "./task-sounds.js";
 import { trackTaskAttention, reconcileTaskCompletions, syncTaskAttention } from "./task-attention.js";
-import { choiceOf, endLive as endLiveRow, otherChoice, takeFollowUp, wakesAgent } from "./background-tasks.js";
+import { choiceOf, endLive as endLiveRow, otherChoice, stopsTurn, takeFollowUp, wakesAgent } from "./background-tasks.js";
 import { coversRead, drawLive, missesProse, replaceTranscript } from "./live-prose.js";
 import { recordError } from "./diagnostics.js";
 import { allProjects, findProject, rootProject, worktreeRows } from "./worktrees.js";
@@ -4188,7 +4188,7 @@ function releaseProjectPrompt(tab, claimed) {
    here, so waiting on the round trip — the turn and message rows, then the CLI
    launch — to draw your own words is latency that buys nothing. Marking the
    session running in the same breath starts the working indicator from the
-   keypress and takes the Send button out of reach of a second Enter.
+   keypress. The box is empty by then, so a second Enter sends nothing.
 
    Nothing draws it twice: the reply contributes only the turn, and the started
    event's startLocal skips a prompt that is already the last message. A
@@ -4196,12 +4196,22 @@ function releaseProjectPrompt(tab, claimed) {
 
    A running turn that takes prompts, but runs on another model than the
    task's, asks first, with the text still in the box: onMismatch is the
-   answer (specs/083-background-tasks.md). */
+   answer (specs/083-background-tasks.md).
+
+   A running turn that takes none is stopped to make room, as Force send does:
+   the prompt goes through the queue, which keeps it if anything fails. */
 export async function send(prompt, onMismatch = "") {
   const tab = S.owner;
   if (tab?.kind !== "session") return;
   prompt = prompt.trim();
   if (!prompt) return;
+  if (stopsTurn(tab.detail)) {
+    const queued = await enqueue(prompt);
+    // None when the turn had just ended and the prompt started by itself.
+    // A failure is shown already, and leaves the prompt in the queue.
+    if (queued) await forceQueued(queued.id, "", tab).catch(() => {});
+    return;
+  }
   const running = onMismatch ? null : otherChoice(tab.detail, tab.detail.session);
   if (running && !(onMismatch = await askMismatch(running, choiceOf(tab.detail.session)))) return;
 
@@ -4261,6 +4271,8 @@ export async function send(prompt, onMismatch = "") {
   }
 }
 
+// enqueue answers with the prompt's queue row, or nothing when it did not stay
+// in the queue.
 export async function enqueue(prompt) {
   const tab = S.owner;
   if (tab?.kind !== "session") return;
@@ -4296,6 +4308,7 @@ export async function enqueue(prompt) {
     refreshSessions();
     refreshProjects();
     reloadProjects();
+    return result.queued.findLast((q) => q.prompt === prompt);
   } catch (e) {
     const at = pendingQueued.indexOf(pending);
     if (at >= 0) pendingQueued.splice(at, 1);
@@ -4383,12 +4396,14 @@ export function editLastQueued() {
 // A running turn that takes prompts on another model than the prompt's saved
 // one asks first, offering to stop it as well: onMismatch is the answer
 // (specs/083-background-tasks.md).
-export async function forceQueued(queuedID, onMismatch = "") {
-  const tab = S.owner;
+export async function forceQueued(queuedID, onMismatch = "", tab = S.owner) {
   if (tab?.kind !== "session" || !queuedID) return;
   const queued = tab.detail.queued?.find((q) => q.id === queuedID);
   const running = onMismatch || !queued ? null : otherChoice(tab.detail, queued);
   if (running && !(onMismatch = await askMismatch(running, choiceOf(queued), true))) return;
+  // The row's button spins with the word it had: the turn it cancels ends
+  // before the new one starts, which would flip it to "Send now".
+  tab.detail.forcing = { id: queuedID, label: stopsTurn(tab.detail) ? "Force send" : "Send now" };
   try {
     const result = await api("POST", `/api/sessions/${tab.sessionID}/queue/force`,
       { queued_id: queuedID, on_mismatch: onMismatch });
@@ -4406,11 +4421,15 @@ export async function forceQueued(queuedID, onMismatch = "") {
   } catch (e) {
     if (e.data?.running && !onMismatch) {
       const answer = await askMismatch(e.data.running, e.data.wanted, true);
-      if (answer) await forceQueued(queuedID, answer);
+      if (answer) await forceQueued(queuedID, answer, tab);
       return;
     }
+    // Not in the queue any more: it has started by itself, or was deleted.
+    if (e.status === 404) return await syncMessages(tab);
     fail(e);
     throw e;
+  } finally {
+    if (tab.detail) tab.detail.forcing = null;
   }
 }
 

@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, nextTick, ref, watch } from "vue";
 
 import { S, createSchedule, contextWindow, enqueue, enterDoes, fail, hit, limitsKey, modeChoices, openScreen, openTerminal, projectByID, refreshSubscriptionLimits, screenOffered, send, setModel, setTaskMode, setTaskPermission, providerOf, stopTurn } from "../store";
 import { ago, tokens } from "../api";
+import { stopsTurn } from "../background-tasks";
 import Chord from "./Chord.vue";
 import ContextPane from "./ContextPane.vue";
 import ModelSelection from "./ModelSelection.vue";
@@ -291,7 +292,7 @@ const queuedCount = computed(
 );
 
 const hints = computed(() => [
-  { chord: S.keys["prompt.send"][0], what: "to send" },
+  { chord: S.keys["prompt.send"][0], what: stopsTurn(S.detail) ? "to force send" : "to send" },
   { chord: S.keys["prompt.enqueue"][0], what: "to enqueue" },
   { chord: S.keys["prompt.newline"][0], what: "for a newline" },
   ...(queuedCount.value
@@ -304,9 +305,9 @@ const hints = computed(() => [
    specs/028, specs/062): Send, Enqueue, Schedule and Pinned task, in that order, so it never
    reshuffles when Settings moves Enter between Send and Enqueue. */
 const actions = computed(() => ({
-  /* A running turn refuses a second prompt, unless it has started background
-     tasks and takes prompts meanwhile (specs/083). */
-  send: { label: "Send", icon: "i-lucide-send", run: submit, disabled: empty.value || (!!S.detail?.running && !S.detail?.accepts_prompts) || uploading.value },
+  /* A running turn is stopped to make room for the prompt, unless it has
+     started background tasks and takes prompts meanwhile (specs/083). */
+  send: { label: stopsTurn(S.detail) ? "Force send" : "Send", icon: "i-lucide-send", run: submit, disabled: empty.value || uploading.value },
   enqueue: { label: "Enqueue", icon: "i-lucide-clock", run: enqueuePrompt, disabled: empty.value || uploading.value },
   /* Schedule keeps the prompt rather than sending it: the dialog asks how
      often and how many times, and every run after that is a session of its

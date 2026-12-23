@@ -57,6 +57,12 @@ say which:
   join on the turn's model, Force send on its own, which cancels the turn, or
   stay queued.
 
+Send in the prompt bar, `Ctrl+Enter` by default, does the same in one press.
+While the task runs a turn that takes no prompts, the button and the hint line
+read "Force send": the prompt is queued and force sent at once, ahead of the
+prompts already waiting, and stays in the queue if that fails. In a turn that
+takes prompts, it joins without stopping anything.
+
 Either way the prompt bypasses ordering exactly once; the queue behind it
 resumes its ordinary scheduler order. The selected prompt remains queued until
 its replacement turn starts, which keeps it visible if cancellation or startup

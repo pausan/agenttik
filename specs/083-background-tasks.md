@@ -26,7 +26,8 @@ A turn takes prompts from the moment it starts its first background task,
 and a reply that ends with tasks still running leaves the turn open (Claude
 Code only; see [003](003-providers.md)). A prompt interrupts nothing: the
 agent reads it between two tool calls, or once its reply ends. A turn without
-background tasks refuses prompts while it replies.
+background tasks refuses prompts while it replies, and Send then stops it, as
+Force send does ([012](012-task-queue.md)).
 
 - The background event of a task that starts carries an `agent.FollowUp`, and
   so does the done event of a reply that leaves the turn open. The runner

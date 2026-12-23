@@ -75,7 +75,7 @@ test("branches show local first, group remotes, and sync a selected remote local
     await expect(list.getByText("Local", { exact: true })).toBeVisible();
     await expect(list.getByText("origin", { exact: true })).toBeVisible();
     await expect(list.getByText("other", { exact: true })).toBeVisible();
-    await expect(list.getByRole("option")).toHaveText(["main", "origin/feature/topic", "other/feature/topic"]);
+    await expect(list.getByRole("option")).toHaveText(["main", "origin/feature/topic", "other/feature/topic", "New worktree…"]);
     await page.getByPlaceholder("Search branches…").fill("origin/topic");
     await expect(list.getByRole("option")).toHaveText(["origin/feature/topic"]);
     await list.getByRole("option", { name: "origin/feature/topic", exact: true }).click();

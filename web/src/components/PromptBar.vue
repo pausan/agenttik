@@ -304,8 +304,8 @@ const hints = computed(() => [
    specs/028, specs/062): Send, Enqueue, Schedule and Pinned task, in that order, so it never
    reshuffles when Settings moves Enter between Send and Enqueue. */
 const actions = computed(() => ({
-  /* A running turn refuses a second prompt, unless it is only waiting on
-     background tasks and takes prompts meanwhile (specs/083). */
+  /* A running turn refuses a second prompt, unless it has started background
+     tasks and takes prompts meanwhile (specs/083). */
   send: { label: "Send", icon: "i-lucide-send", run: submit, disabled: empty.value || (!!S.detail?.running && !S.detail?.accepts_prompts) || uploading.value },
   enqueue: { label: "Enqueue", icon: "i-lucide-clock", run: enqueuePrompt, disabled: empty.value || uploading.value },
   /* Schedule keeps the prompt rather than sending it: the dialog asks how

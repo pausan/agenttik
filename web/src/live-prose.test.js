@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { coversRead, drawLive, missesProse, replaceTranscript, takeProse } from "./live-prose.js";
+import { takeFollowUp } from "./background-tasks.js";
 
 /* A delta says where it ends in its turn's prose; the part before is its
    start. Text is drawn only when it starts where the transcript stops. */
@@ -73,4 +74,21 @@ test("a hole is reported until something fills it", () => {
   replaceTranscript(detail, read([reply("abcd", live)], 4), [lost]);
   assert.equal(missesProse(detail.prose, [lost]), false);
   assert.deepEqual(show(detail), ["assistant:abcd~"]);
+});
+
+/* Sent while the agent writes, a prompt waits below the reply, which goes on
+   as one bubble, until the agent takes it. */
+test("a prompt held by the turn does not split the reply being written", () => {
+  const detail = { messages: [], prose: undefined };
+  drawLive(detail, text("Fixing ", 7));
+  detail.messages.push({ role: "user", content: "skip docs" });
+  drawLive(detail, text("tests", 12));
+  drawLive(detail, tool(3, true));
+  takeFollowUp(detail.messages, { id: 4, role: "user", content: "skip docs" }, 0, true);
+  drawLive(detail, text(".", 13));
+  assert.deepEqual(show(detail), ["tool:Read", "assistant:Fixing tests.~", "user:skip docs"]);
+  drawLive(detail, tool(5));
+  drawLive(detail, { turn_id: T, replaces: 4, message: { id: 6, turn_id: T, role: "user", content: "skip docs" }, event: { type: "follow_up" } });
+  drawLive(detail, text("Skipped", 20));
+  assert.deepEqual(show(detail), ["tool:Read", "assistant:Fixing tests.", "tool:Read", "user:skip docs", "assistant:Skipped~"]);
 });

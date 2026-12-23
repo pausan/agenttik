@@ -138,9 +138,11 @@ type sessionDetail struct {
 	Turns    []store.Turn    `json:"turns"`
 	Stats    *store.Stats    `json:"stats"`
 	Running  bool            `json:"running"`
-	// AcceptsPrompts says the running turn takes prompts now: its reply
-	// ended with background tasks still running.
+	// AcceptsPrompts says the running turn takes prompts now, because it has
+	// started background tasks. Waiting says the agent is waiting on them
+	// rather than replying.
 	AcceptsPrompts bool `json:"accepts_prompts"`
+	Waiting        bool `json:"waiting"`
 	// PendingFollowUps are the stored prompts that turn accepted and has not
 	// started on yet. Other prompts without a turn were never processed.
 	PendingFollowUps []int64 `json:"pending_follow_ups"`
@@ -201,9 +203,10 @@ func (s *Server) getSession(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	accepts, waiting := s.runner.PromptState(id)
 	return c.JSON(sessionDetail{Session: sess, Messages: messages,
 		Turns: turns, Stats: stats, Running: s.runner.Running(id),
-		AcceptsPrompts: s.runner.AcceptsPrompts(id), PendingFollowUps: pendingIDs(s.runner.PendingFollowUps(id)),
+		AcceptsPrompts: accepts, Waiting: waiting, PendingFollowUps: pendingIDs(s.runner.PendingFollowUps(id)),
 		RunningChoice: s.runner.RunningChoice(id), Prose: prose,
 		Queued:     queued,
 		Background: s.runner.BackgroundTasks(id),

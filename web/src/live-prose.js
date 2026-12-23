@@ -1,4 +1,4 @@
-import { addLiveRow, takeFollowUp, upsertBackgroundMessage } from "./background-tasks.js";
+import { addLiveRow, endLive, liveRow, takeFollowUp, upsertBackgroundMessage } from "./background-tasks.js";
 
 /* Streamed prose is placed by position. Every text delta says where it ends in
    its turn's prose, in UTF-16 units, and the window keeps how far it holds
@@ -17,17 +17,12 @@ export function takeProse(at, turn, end, text) {
   return { at: { turn_id: turn, end }, text: text.slice(have - start) };
 }
 
-export function endLive(messages) {
-  const last = messages.at(-1);
-  if (last?.streaming) last.streaming = false;
-}
-
 /* appendLive grows one message as deltas arrive instead of adding a bubble
    per token. */
 function appendLive(messages, role, text) {
-  const last = messages.at(-1);
-  if (last?.streaming && last.role === role) {
-    last.content += text;
+  const live = messages[liveRow(messages)];
+  if (live?.role === role) {
+    live.content += text;
     return;
   }
   endLive(messages);

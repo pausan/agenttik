@@ -91,6 +91,7 @@ test("a background subagent's tool calls do not wake the main agent", () => {
 test("a turn that takes prompts names its background tasks, working or waiting", () => {
   assert.equal(waitingLabel(true, 1), "Waiting for 1 background task · you can keep writing");
   assert.equal(waitingLabel(false, 2), "Working · 2 background tasks · you can keep writing");
+  assert.equal(waitingLabel(false, 0), "Working · you can keep writing");
   assert.equal(waitingLabel(true, 0), "Waiting for background tasks · you can keep writing");
 });
 

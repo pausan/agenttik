@@ -22,12 +22,18 @@ marks tasks left running by an interrupted turn `stopped · turn interrupted`.
 
 ## Talking while tasks run
 
-A reply that ends with background tasks still running leaves the turn open
-(Claude Code only; see [003](003-providers.md)). The turn then takes prompts:
+A turn takes prompts from the moment it starts its first background task,
+and a reply that ends with tasks still running leaves the turn open (Claude
+Code only; see [003](003-providers.md)). A prompt interrupts nothing: the
+agent reads it between two tool calls, or once its reply ends. A turn without
+background tasks refuses prompts while it replies.
 
-- Its done event carries an `agent.FollowUp`. The runner keeps it until the
-  turn ends, and `GET /api/sessions/:id` reports `accepts_prompts`; so does
-  the stream on that done event. A provider whose input has already closed
+- The background event of a task that starts carries an `agent.FollowUp`, and
+  so does the done event of a reply that leaves the turn open. The runner
+  keeps it until a done event comes without one, and both events say
+  `accepts_prompts` on the stream. `GET /api/sessions/:id` reports it too,
+  with `waiting`: whether the agent is between replies or still working. A
+  provider whose input has already closed
   carries none, however much is still running: a turn that cannot be written
   to must not invite prompts.
 - Send hands the prompt to the turn instead of refusing it, and answers with
@@ -85,7 +91,9 @@ A reply that ends with background tasks still running leaves the turn open
 - An accepted prompt is stored before the provider is handed it, as a user
   message without a turn: if the agent is replying, the CLI holds it until
   that reply ends, and only the store would otherwise remember it.
-  `GET /api/sessions/:id` lists such prompts in `pending_follow_ups`.
+  `GET /api/sessions/:id` lists such prompts in `pending_follow_ups`. The
+  browser draws it below the reply being written, which goes on growing as
+  one bubble above it.
 - The provider sends `follow_up` as it starts on each prompt, in order. The
   prompt then joins the turn, below the reply it waited behind: when rows were
   stored after it, it moves under a new id, and the event carries the old one
@@ -133,8 +141,8 @@ A reply that ends with background tasks still running leaves the turn open
   30 seconds for the turn to end, and Send now claims the turn's release, as
   Force send does, without cutting it short for 5 seconds; a turn still going
   after that is cancelled ([012](012-task-queue.md)). This holds for any turn,
-  with background tasks or not. A turn still replying is busy, and refuses at
-  once.
+  with background tasks or not. A turn still replying that has started none is
+  busy, and refuses at once.
 - The prompt bar's Send stays enabled, and the progress line says how many
   tasks are running, and whether the agent is replying or waiting. A
   background subagent keeps calling tools and asking for approvals while the
@@ -228,8 +236,9 @@ The fake provider's `@background start <id> <description>` and
 `@background end <id> <status> <summary>` directives drive
 `e2e/tests/background-tasks.spec.js`, covering placement between tools,
 updates, reloads, finished rows, reused task ids and turn summaries. Its
-`@open` directive keeps the turn open while a task runs, for the test of
-prompts sent and queued meanwhile, for unprocessed prompts sent and queued
+`@open` directive makes the turn take prompts from its first task on and
+keeps it open while one runs, for the test of prompts sent while the agent
+replies, prompts sent and queued while it waits, for unprocessed prompts sent and queued
 again, and for the dialog of a prompt meant for another model. It holds up to
 eight prompts at a time and refuses the next, as a turn that is ending does.
 Runner tests

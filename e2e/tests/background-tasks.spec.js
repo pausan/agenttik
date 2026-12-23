@@ -144,6 +144,45 @@ test("prompts join a turn that waits on background tasks without stopping them",
   await order();
 });
 
+/* The agent goes on working after it starts a background task. Send and Send
+   now go into that turn without stopping anything, and the reply being written
+   stays one bubble. A turn with no background task still refuses. */
+test("prompts join a turn that is still replying once a background task runs", async ({ page }) => {
+  await addProject(page);
+  await openProject(page);
+  await newTask(page);
+  await pickModel(page);
+  const words = Array.from({ length: 300 }, (_, i) => `w${i}`).join(" ");
+  await sendPrompt(page, ["@open", "@wait 1500", "@background start b1 run the tests", "@wait 1500", words].join("\n"));
+
+  const main = page.locator("main");
+  const working = page.getByLabel("Agent working");
+  const prompt = page.getByPlaceholder("Ask the agent…");
+  const queued = page.getByLabel("Queued prompt", { exact: true });
+  await prompt.fill("Skip the docs.");
+  await prompt.press("Enter");
+  await expect(queued.getByRole("button", { name: "Force send" })).toBeVisible();
+  await expect(working).toContainText("Working · 1 background task · you can keep writing");
+  // Opened anew, the window still knows the agent is at work.
+  await page.reload();
+  await expect(working).toContainText("Working · 1 background task · you can keep writing");
+  await queued.getByRole("button", { name: "Send now" }).click();
+  await expect(queued).toHaveCount(0);
+  const mine = (text) => page.locator("[data-message-id]").filter({ hasText: text });
+  await expect(mine("Skip the docs.")).toContainText("Waiting for the agent");
+
+  await expect(main.getByText(/^w0 w1 w2/)).toBeVisible();
+  await sendPrompt(page, "And the changelog.");
+  await expect(main.getByText("And the changelog.", { exact: true })).toBeVisible();
+  await expect(main.getByText(words, { exact: true })).toHaveCount(1);
+  // Each is answered in the same turn, which its task keeps open.
+  await expect(main.getByText("And the changelog.", { exact: true })).toHaveCount(2);
+  await expect(main.getByText("Skip the docs.", { exact: true })).toHaveCount(2);
+  await expect(working).toContainText("Waiting for 1 background task");
+  await expect(page.getByLabel("Background task", { exact: true })).toContainText(/running/);
+  await expect(main.getByText(words, { exact: true })).toHaveCount(1);
+});
+
 /* The project page's task list follows a task's background work live, while
    the task itself is not on screen. */
 test("the project page's task list shows background work as it changes", async ({ page }) => {

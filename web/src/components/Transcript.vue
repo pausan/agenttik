@@ -254,7 +254,7 @@ const saving = ref(false);
 /* A prompt waiting behind *another* session starts beside it and interrupts
    nothing, so it says "Send now". One waiting behind its own session's turn
    cannot: a provider takes one prompt at a time, that turn is cancelled to
-   make room, and the stronger word says so. A turn that only waits on
+   make room, and the stronger word says so. A turn that has started
    background tasks takes the prompt as it is, so that is "Send now" too. */
 const forceStops = computed(() => !!S.detail?.running && !S.detail?.accepts_prompts);
 const sendNowLabel = computed(() => (forceStops.value ? "Force send" : "Send now"));

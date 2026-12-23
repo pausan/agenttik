@@ -1,6 +1,19 @@
 /* Background tasks keep one transcript row each, updated in place with the
    latest state from the server. See specs/083-background-tasks.md. */
 
+/* liveRow is where the reply still streaming is, or -1. A prompt sent while it
+   streams waits below it, without a turn, so the reply goes on as one bubble
+   above that prompt. */
+export function liveRow(messages) {
+  const at = messages.findLastIndex((m) => m.role !== "user" || m.turn_id);
+  return messages[at]?.streaming ? at : -1;
+}
+
+export function endLive(messages) {
+  const at = liveRow(messages);
+  if (at >= 0) messages[at].streaming = false;
+}
+
 export function upsertBackgroundMessage(messages, message) {
   const at = messages.findIndex((m) => m.id === message.id);
   if (at >= 0) {
@@ -9,8 +22,7 @@ export function upsertBackgroundMessage(messages, message) {
   }
   // Only a new task interrupts prose. Updating an earlier task must leave
   // the current assistant message streaming.
-  const last = messages.at(-1);
-  if (last?.streaming) last.streaming = false;
+  endLive(messages);
   messages.push(message);
 }
 
@@ -19,14 +31,12 @@ export function upsertBackgroundMessage(messages, message) {
    server stores it, and the reply goes on as one bubble. Any other row ends
    that reply and goes below it. */
 export function addLiveRow(messages, message, subagent) {
-  const last = messages.at(-1);
-  if (last?.streaming) {
-    if (subagent) {
-      messages.splice(-1, 0, message);
-      return;
-    }
-    last.streaming = false;
+  const at = subagent ? liveRow(messages) : -1;
+  if (at >= 0) {
+    messages.splice(at, 0, message);
+    return;
   }
+  if (!subagent) endLive(messages);
   messages.push(message);
 }
 
@@ -62,9 +72,9 @@ export function runningTaskCount(messages) {
    stored it: one the running turn held, or one sent again unprocessed, which
    starts a turn of its own. It was stored before, and moved below rows stored
    after it under a new id, so the row it replaces goes, and so does the
-   bubble drawn on send, which has no id yet. See
-   specs/083-background-tasks.md. */
-export function takeFollowUp(messages, message, replaces = 0) {
+   bubble drawn on send, which has no id yet. One only held so far leaves the
+   reply above it streaming. See specs/083-background-tasks.md. */
+export function takeFollowUp(messages, message, replaces = 0, held = false) {
   if (replaces) {
     const old = messages.findIndex((m) => m.id === replaces);
     if (old >= 0) messages.splice(old, 1);
@@ -76,8 +86,7 @@ export function takeFollowUp(messages, message, replaces = 0) {
   }
   const echo = messages.findLastIndex((m) => !m.id && m.role === "user" && m.content === message.content);
   if (echo >= 0) messages.splice(echo, 1);
-  const last = messages.at(-1);
-  if (last?.streaming) last.streaming = false;
+  if (!held) endLive(messages);
   messages.push(message);
 }
 
@@ -133,6 +142,7 @@ export function wakesAgent(ev) {
 
 /* waitingLabel is the progress line of a turn that takes prompts. */
 export function waitingLabel(waiting, tasks) {
+  if (!waiting && !tasks) return "Working · you can keep writing";
   const count = tasks === 1 ? "1 background task" : tasks ? `${tasks} background tasks` : "background tasks";
   return waiting ? `Waiting for ${count} · you can keep writing` : `Working · ${count} · you can keep writing`;
 }

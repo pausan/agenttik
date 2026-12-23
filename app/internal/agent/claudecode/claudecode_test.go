@@ -1068,6 +1068,35 @@ func TestWriteAgentsHoldsEveryMode(t *testing.T) {
 	}
 }
 
+// The turn takes prompts as soon as a background task starts, while the reply
+// is still under way: the CLI takes one between two tool calls. Not once
+// stdin is closed.
+func TestParseTakesFollowUpsWhileReplying(t *testing.T) {
+	stdin := &pipe{}
+	h := &host{w: stdin}
+	p := streamParser{host: h, subagents: map[string]struct{}{}}
+	out := make(chan agent.Event, 16)
+	start := func(id string) agent.Event {
+		p.handleLine([]byte(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"`+id+`"}]}`), out)
+		return <-out
+	}
+	ev := start("b1")
+	if ev.Type != agent.EventBackground || ev.FollowUp == nil {
+		t.Fatalf("task start = %+v", ev)
+	}
+	if err := ev.FollowUp.Send("skip the docs"); err != nil {
+		t.Fatal(err)
+	}
+	p.handleLine([]byte(`{"type":"user","message":{"role":"user","content":"skip the docs"},"isReplay":true}`), out)
+	if ev := <-out; ev.Type != agent.EventFollowUp {
+		t.Fatalf("echo = %+v", ev)
+	}
+	h.close()
+	if ev := start("b2"); ev.FollowUp != nil {
+		t.Error("a turn whose stdin is closed offers to take prompts")
+	}
+}
+
 // A reply that leaves nothing running closes stdin, but the CLI does not
 // always exit on it: a task it started as that reply ended, or a late
 // notification, wakes the agent again, and the turn runs on with background

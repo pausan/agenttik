@@ -337,7 +337,8 @@ type streamParser struct {
 	subagents     map[string]struct{}
 	contextTokens int64
 	hasBreakdown  bool
-	// followUp is offered on every reply that leaves the turn open.
+	// followUp is offered as a background task starts, and on every reply
+	// that leaves the turn open.
 	followUp *agent.FollowUp
 	// endedBefore is how many tasks had ended as the reply started (init),
 	// so its result can tell whether one ended during it.
@@ -496,10 +497,7 @@ func (p *streamParser) handleLine(line []byte, out chan<- agent.Event) {
 		running, ended := p.taskCounts()
 		held := ended > p.endedBefore
 		if p.host != nil && p.host.keepOpen(running > 0, held) {
-			if p.followUp == nil {
-				p.followUp = agent.NewFollowUp(p.host.sendUser)
-			}
-			done.FollowUp = p.followUp
+			done.FollowUp = p.takesPrompts()
 		}
 		out <- done
 	}
@@ -557,7 +555,23 @@ func (p *streamParser) startTask(bt backgroundTask, out chan<- agent.Event) {
 	t := &agent.BackgroundTask{ID: bt.TaskID, Kind: kind, Description: bt.Description,
 		Status: "running", StartedAt: time.Now().UnixMilli()}
 	p.tasks[bt.TaskID] = t
-	out <- agent.BackgroundEvent(*t)
+	ev := agent.BackgroundEvent(*t)
+	// The CLI takes a prompt written while it replies between two tool calls,
+	// or once the reply ends, and interrupts nothing.
+	ev.FollowUp = p.takesPrompts()
+	out <- ev
+}
+
+// takesPrompts is how the turn is handed more prompts, nil once its input is
+// closed.
+func (p *streamParser) takesPrompts() *agent.FollowUp {
+	if p.host == nil || p.host.isClosed() {
+		return nil
+	}
+	if p.followUp == nil {
+		p.followUp = agent.NewFollowUp(p.host.sendUser)
+	}
+	return p.followUp
 }
 
 // taskStatus maps the CLI's task states onto agenttik's. Unknown ones pass

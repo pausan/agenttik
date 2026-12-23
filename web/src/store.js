@@ -16,8 +16,8 @@ import { projectQueueAction } from "./project-queue.js";
 import { DEFAULT_SCHEDULE, scheduleRecurrence } from "./schedules.js";
 import { createTaskSounds, TASK_SOUNDS_KEY } from "./task-sounds.js";
 import { trackTaskAttention, reconcileTaskCompletions, syncTaskAttention } from "./task-attention.js";
-import { choiceOf, otherChoice, takeFollowUp, wakesAgent } from "./background-tasks.js";
-import { coversRead, drawLive, endLive as endLiveRow, missesProse, replaceTranscript } from "./live-prose.js";
+import { choiceOf, endLive as endLiveRow, otherChoice, takeFollowUp, wakesAgent } from "./background-tasks.js";
+import { coversRead, drawLive, missesProse, replaceTranscript } from "./live-prose.js";
 import { recordError } from "./diagnostics.js";
 import { allProjects, findProject, rootProject, worktreeRows } from "./worktrees.js";
 import { writeClipboard } from "./clipboard.js";
@@ -2315,8 +2315,6 @@ async function loadTaskTab(id, silent = false) {
     if (!silent) fail(e);
     return null;
   }
-  // A turn that takes prompts was last seen between replies.
-  detail.waiting = detail.accepts_prompts;
   return () => {
     rememberUsed(detail.session);
     setContextTab({
@@ -3956,6 +3954,11 @@ function onSessionEvent(tab, msg) {
         ];
       }
       break;
+    case "background":
+      // Its first background task lets the prompt bar send into the turn,
+      // while the agent goes on replying.
+      if (msg.accepts_prompts) tab.detail.accepts_prompts = true;
+      break;
     case "done":
       // A reply that leaves the turn open lets the prompt bar send into it.
       tab.detail.accepts_prompts = tab.detail.waiting = !msg.stats && !!msg.accepts_prompts;
@@ -4059,8 +4062,10 @@ async function syncMessages(tab, preserveLive = false) {
     tab.detail.session.status = detail.session.status;
     tab.detail.session.worktree_offer = detail.session.worktree_offer;
     tab.detail.running = detail.running;
-    if (tab.detail.accepts_prompts !== detail.accepts_prompts) {
-      tab.detail.accepts_prompts = tab.detail.waiting = detail.accepts_prompts;
+    // What streamed while the read was out is newer than its answer.
+    if (tab.detail.accepts_prompts !== detail.accepts_prompts || !tab.streamed?.length) {
+      tab.detail.accepts_prompts = detail.accepts_prompts;
+      tab.detail.waiting = detail.waiting;
     }
     tab.detail.pending_follow_ups = detail.pending_follow_ups || [];
     tab.detail.running_choice = detail.running_choice || null;
@@ -4203,7 +4208,8 @@ export async function send(prompt, onMismatch = "") {
   const typed = tab.draft;
   const wasRunning = tab.detail.running;
   tab.draft = "";
-  endLive(tab);
+  // Sent into a turn that takes prompts, it waits below the reply under way.
+  if (!tab.detail.accepts_prompts) endLive(tab);
   const claimed = claimProjectPrompt(tab);
   const echo = push(tab, "user", prompt);
   tab.detail.running = true;
@@ -4434,7 +4440,7 @@ export function resolveMismatch(answer) {
 function holdFollowUp(tab, message) {
   if (tab.takenFollowUps?.has(message.id)) return;
   if (tab.detail.messages.some((m) => m.id === message.id && m.turn_id)) return;
-  takeFollowUp(tab.detail.messages, message);
+  takeFollowUp(tab.detail.messages, message, 0, true);
   const pending = tab.detail.pending_follow_ups || [];
   if (!pending.includes(message.id)) tab.detail.pending_follow_ups = [...pending, message.id];
 }

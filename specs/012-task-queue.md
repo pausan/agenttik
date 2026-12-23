@@ -48,9 +48,10 @@ say which:
   keeps going. A turn whose last reply is out is ending by itself and gets 5
   seconds to do so; one still going after that (the CLI found more work after
   its input closed, see [003](003-providers.md)) is cancelled then.
-- **Send now** again when that turn only waits on background tasks and takes
-  prompts ([083](083-background-tasks.md)): the prompt joins the turn and
-  nothing is cancelled. The request then answers at once with
+- **Send now** again when that turn has started background tasks and so takes
+  prompts, whether the agent is replying or waiting on them
+  ([083](083-background-tasks.md)): the prompt joins the turn and nothing is
+  cancelled. The request then answers at once with
   `{"joined": true, "queued": [...]}`, and the window updates only the queue.
   That turn runs on its own model, so a prompt saved for another asks first:
   join on the turn's model, Force send on its own, which cancels the turn, or

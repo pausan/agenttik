@@ -174,10 +174,11 @@ const (
 	EventPromptTaken EventType = "prompt_taken"
 )
 
-// FollowUp takes more prompts into a turn that outlives its reply: the reply
-// has ended, but background tasks it started still run, and the provider waits
-// on them. A provider that can take prompts meanwhile sets it on that reply's
-// done event. See specs/083-background-tasks.md.
+// FollowUp takes more prompts into a running turn that has background tasks,
+// without interrupting it. A provider that can take them sets it on the
+// background event of a task that starts, so prompts go in while the reply is
+// still under way, and on the done event of a reply that leaves the turn open.
+// See specs/083-background-tasks.md.
 type FollowUp struct {
 	send func(string) error
 }
@@ -294,8 +295,9 @@ type Event struct {
 	Approval *Approval `json:"approval,omitempty"`
 	// Background is set on background events.
 	Background *BackgroundTask `json:"background,omitempty"`
-	// FollowUp is set on a done event when the turn stays open and takes
-	// more prompts.
+	// FollowUp is set when the turn takes more prompts: on the background
+	// event of a task that starts, and on a done event that leaves the turn
+	// open. A done event without it ends that.
 	FollowUp *FollowUp `json:"-"`
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,6 +82,62 @@ func roles(t *testing.T, st *store.Store, sessionID string) []string {
 		out[i] = m.Role + ":" + m.Content
 	}
 	return out
+}
+
+// A turn takes prompts from its first background task on, while the reply that
+// started it is still under way. The prompt interrupts nothing: it is stored
+// below the prose before it, and the reply goes on.
+func TestPromptJoinsAReplyWithBackgroundTasks(t *testing.T) {
+	p := newOpenProvider()
+	r, st, sess := setup(t, p)
+	first, err := r.Send(sess.ID, "run the tests and fix the docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.events <- agent.Event{Type: agent.EventText, Text: "Tests running."}
+	if _, err := r.Send(sess.ID, "too early"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("a reply without background tasks took a prompt: %v", err)
+	}
+	started := agent.BackgroundEvent(agent.BackgroundTask{ID: "b1", Status: "running"})
+	started.FollowUp = p.followUp()
+	p.events <- started
+	waitFor(t, func() bool { return r.AcceptsPrompts(sess.ID) }, "the turn to take prompts")
+	if _, waiting := r.PromptState(sess.ID); waiting {
+		t.Fatal("the agent is replying, not waiting")
+	}
+
+	joined, err := r.Send(sess.ID, "skip the changelog")
+	if err != nil || joined.ID != first.ID {
+		t.Fatalf("joined turn %+v, err %v; want turn %d", joined, err, first.ID)
+	}
+	if got := <-p.prompts; got != "skip the changelog" {
+		t.Fatalf("provider was handed %q", got)
+	}
+	p.events <- agent.Event{Type: agent.EventText, Text: "Fixing docs."}
+	p.events <- agent.Event{Type: agent.EventFollowUp}
+	p.events <- agent.Event{Type: agent.EventText, Text: "Changelog skipped."}
+	p.events <- agent.Event{Type: agent.EventDone, FollowUp: p.followUp()}
+	waitFor(t, func() bool { _, waiting := r.PromptState(sess.ID); return waiting }, "the agent to wait")
+	p.events <- agent.Event{Type: agent.EventText, Text: "Tests passed."}
+	waitFor(t, func() bool { _, waiting := r.PromptState(sess.ID); return !waiting }, "the agent to reply again")
+	p.events <- agent.Event{Type: agent.EventDone}
+	close(p.events)
+	waitFor(t, func() bool { return !r.Running(sess.ID) }, "the turn to end")
+	if p.runs.Load() != 1 {
+		t.Fatalf("%d turns ran, want 1", p.runs.Load())
+	}
+
+	var got []string
+	for _, m := range roles(t, st, sess.ID) {
+		if !strings.HasPrefix(m, store.RoleBackground) {
+			got = append(got, m)
+		}
+	}
+	want := []string{"user:run the tests and fix the docs", "assistant:Tests running.", "assistant:Fixing docs.",
+		"user:skip the changelog", "assistant:Changelog skipped.", "assistant:Tests passed."}
+	if !slices.Equal(got, want) {
+		t.Fatalf("messages = %q, want %q", got, want)
+	}
 }
 
 // A prompt sent while the turn waits on background tasks goes into that turn.

@@ -78,6 +78,12 @@ func (h *host) close() {
 	h.closeLocked()
 }
 
+func (h *host) isClosed() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.closed
+}
+
 func (h *host) closeLocked() {
 	if !h.closed {
 		h.closed = true

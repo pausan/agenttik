@@ -172,9 +172,10 @@ func nextSessionID() string {
 //	@background start <id> <description...>  a shell left running behind the
 //	                          turn, until
 //	@background end <id> <status> <summary...>  it ends with that status
-//	@open                     keep the turn open after each reply while a
-//	                          background task runs, as Claude Code does, and
-//	                          take prompts meanwhile; each is run as a script
+//	@open                     take prompts from the first background task
+//	                          on, as Claude Code does, and keep the turn open
+//	                          after each reply while one runs; each prompt is
+//	                          run as a script once the reply before it ends
 //
 // Any line whose leading word is not one of these is treated as reply text,
 // not a directive — so a prompt can still contain a literal "@" without being
@@ -186,7 +187,6 @@ func runScript(ctx context.Context, req agent.TurnRequest, events chan<- agent.E
 	}
 	events <- agent.Event{Type: agent.EventSessionStarted, ProviderSessionID: id}
 
-	s := &script{req: req, events: events, background: map[string]agent.BackgroundTask{}}
 	prompts := make(chan string, 8)
 	var mu sync.Mutex
 	closed := false
@@ -210,6 +210,7 @@ func runScript(ctx context.Context, req agent.TurnRequest, events chan<- agent.E
 		closed = true
 		mu.Unlock()
 	}()
+	s := &script{req: req, events: events, background: map[string]agent.BackgroundTask{}, followUp: followUp}
 	prompt := req.Prompt
 	for {
 		if !s.reply(ctx, prompt) {
@@ -250,6 +251,7 @@ type script struct {
 	toolSeq    int
 	background map[string]agent.BackgroundTask
 	open       bool
+	followUp   *agent.FollowUp
 }
 
 func (s *script) running() bool {
@@ -301,7 +303,11 @@ func (s *script) reply(ctx context.Context, prompt string) bool {
 				t.Status, t.EndedAt, t.Summary = fields[2], now, strings.Join(fields[3:], " ")
 			}
 			background[id] = t
-			events <- agent.BackgroundEvent(t)
+			ev := agent.BackgroundEvent(t)
+			if s.open && t.Status == "running" {
+				ev.FollowUp = s.followUp
+			}
+			events <- ev
 		case "error":
 			events <- agent.Event{Type: agent.EventError, Text: strings.TrimSpace(rest)}
 			// Only the reply fails while a background task holds the turn open.

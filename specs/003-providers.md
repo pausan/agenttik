@@ -165,11 +165,15 @@ A result is one reply, not always the end of the turn. When the agent ends a
 reply with background tasks running (`run_in_background` commands, background
 agents), stdin stays open. When a task finishes, the CLI wakes the agent itself
 (`task_notification`, a fresh `init`) and it replies again, possibly starting
-more background work. Meanwhile the turn takes the user's prompts: that done
-event carries a `FollowUp`, which writes each prompt to stdin as another user
-line. The CLI answers input in the order it arrives. A prompt written while it
-is idle gets its own `init` … `result`; those written while it replies wait,
-and are then answered together in one.
+more background work. The turn takes the user's prompts from its first
+background task on: that task's `background` event and each done event that
+leaves the turn open carry a `FollowUp`, which writes each prompt to stdin as
+another user line. The CLI answers input in the order it arrives. A prompt
+written while it is idle gets its own `init` … `result`. One written while it
+replies is taken, and echoed, after the tool call under way, and the same
+reply goes on with it in mind (checked with 2.1.355); without another tool
+call it waits for the reply to end. Those waiting then are answered together
+in one.
 
 `--replay-user-messages` echoes a prompt with the first token of its reply;
 prompts answered together are echoed as one, joined by a line break, with any

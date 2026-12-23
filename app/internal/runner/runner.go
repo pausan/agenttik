@@ -71,8 +71,9 @@ type Event struct {
 	// stored after it — on follow_up, below the reply it waited behind, and
 	// on started, sent again — and is the id it was stored under before.
 	Replaces int64 `json:"replaces,omitempty"`
-	// AcceptsPrompts is set on a reply's done event when the turn stays open
-	// and takes prompts, and on session_background.
+	// AcceptsPrompts is set when the turn takes prompts: on the background
+	// event of a task that starts, on a reply's done event when the turn
+	// stays open, and on session_background.
 	AcceptsPrompts bool `json:"accepts_prompts,omitempty"`
 	// BackgroundTasks is set on session_background: how many tasks still run.
 	BackgroundTasks int `json:"background_tasks,omitempty"`
@@ -93,9 +94,8 @@ type activeTurn struct {
 	open      *openTurn
 }
 
-// openTurn is how a turn that outlives its reply takes more prompts: the
-// reply ended while background tasks it started still run, and the provider
-// waits on them. See specs/083-background-tasks.md.
+// openTurn is how a turn with background tasks takes more prompts, while the
+// agent replies and while it waits on them. See specs/083-background-tasks.md.
 type openTurn struct {
 	// choice is what the turn runs on, set as it starts and never changed.
 	choice Choice
@@ -104,6 +104,8 @@ type openTurn struct {
 	turn store.Turn
 	// followUp is set while the turn takes prompts.
 	followUp *agent.FollowUp
+	// waiting is whether the agent is between replies of an open turn.
+	waiting bool
 	// closing is set once its last reply is out, or once it refused a prompt:
 	// the turn is ending by itself, so a prompt waits for it rather than being
 	// refused as busy.
@@ -357,24 +359,34 @@ func (r *Runner) BackgroundWork(sessionID string) (running int, acceptsPrompts b
 const EventSessionBackground agent.EventType = "session_background"
 
 // AcceptsPrompts reports whether the session's running turn takes prompts
-// now, because its reply ended with background tasks still running.
+// now, because it has started background tasks.
 func (r *Runner) AcceptsPrompts(sessionID string) bool {
+	accepts, _ := r.PromptState(sessionID)
+	return accepts
+}
+
+// PromptState reports whether the session's running turn takes prompts now,
+// and whether the agent is waiting on its background tasks rather than
+// replying.
+func (r *Runner) PromptState(sessionID string) (accepts, waiting bool) {
 	r.mu.Lock()
 	active, ok := r.active[sessionID]
 	r.mu.Unlock()
 	if !ok {
-		return false
+		return false, false
 	}
 	active.open.mu.Lock()
 	defer active.open.mu.Unlock()
-	return active.open.followUp != nil
+	accepts = active.open.followUp != nil
+	return accepts, accepts && active.open.waiting
 }
 
 // followUp hands the prompt queued describes to the session's running turn
 // when that turn takes prompts. joined is the prompt as stored when it did. A
 // turn that has just stopped taking them, or whose last reply is out, is
 // ending by itself: ending is then closed once it has, so the prompt can start
-// the next turn instead. A turn still replying is busy, and gets neither.
+// the next turn instead. A turn replying with no background task started is
+// busy, and gets neither.
 //
 // The turn runs on the choice its process was started on, and a prompt meant
 // for another one is refused with a ChoiceError rather than run on it behind
@@ -1402,7 +1414,12 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 		subagent := ev.Tool != nil && ev.Tool.Subagent
 		switch ev.Type {
 		case agent.EventSessionStarted, agent.EventText, agent.EventToolUse, agent.EventFollowUp, agent.EventPromptTaken:
-			idle = idle && subagent
+			if idle && !subagent {
+				idle = false
+				open.mu.Lock()
+				open.waiting = false
+				open.mu.Unlock()
+			}
 		}
 		switch ev.Type {
 		case agent.EventSessionStarted:
@@ -1454,7 +1471,7 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 			flushText()
 			end = live.end // only this loop writes it
 			open.mu.Lock()
-			open.followUp, open.closing = ev.FollowUp, ev.FollowUp == nil
+			open.followUp, open.closing, open.waiting = ev.FollowUp, ev.FollowUp == nil, true
 			open.mu.Unlock()
 			if failure != "" && ev.FollowUp != nil {
 				// The reply failed, but the turn goes on: background tasks still
@@ -1577,6 +1594,11 @@ func (r *Runner) consume(ctx context.Context, sess *store.Session, turn *store.T
 				continue
 			}
 			message = saveBackground(*ev.Background)
+			if ev.FollowUp != nil {
+				open.mu.Lock()
+				open.followUp, open.closing = ev.FollowUp, false
+				open.mu.Unlock()
+			}
 			r.mu.Lock()
 			if r.backgroundTasks[sess.ID] == nil {
 				r.backgroundTasks[sess.ID] = make(map[string]agent.BackgroundTask)

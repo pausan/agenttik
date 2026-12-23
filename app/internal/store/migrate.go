@@ -450,6 +450,15 @@ ALTER TABLE projects ADD COLUMN mode_id INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN mode_id INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN mode_title TEXT NOT NULL DEFAULT '';
 ALTER TABLE schedules ADD COLUMN mode_id INTEGER NOT NULL DEFAULT 0;`,
+	// Worktrees: a linked worktree in use is a project of its own under the
+	// project it belongs to, which gives it its own tasks, queue and folder. A
+	// moved task remembers the folder its provider last ran in until its next
+	// turn. See specs/104-worktrees.md.
+	`ALTER TABLE projects ADD COLUMN parent_project_id INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE projects ADD COLUMN worktree_setup TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_projects_parent ON projects(parent_project_id);
+ALTER TABLE sessions ADD COLUMN moved_from TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN worktree_offer TEXT NOT NULL DEFAULT '';`,
 }
 
 // migrate reports whether it created the schema in an empty database.

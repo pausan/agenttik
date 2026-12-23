@@ -112,7 +112,7 @@ func (s *Store) DeleteMode(id int64) error {
 
 // SetProjectMode links a project to a mode, or to none with 0.
 func (s *Store) SetProjectMode(id, modeID int64) error {
-	res, err := s.db.Exec(`UPDATE projects SET mode_id = ? WHERE id = ?`, modeID, id)
+	res, err := s.db.Exec(`UPDATE projects SET mode_id = ? WHERE id = `+optionsOf, modeID, id)
 	if err != nil {
 		return fmt.Errorf("update project %d mode: %w", id, err)
 	}

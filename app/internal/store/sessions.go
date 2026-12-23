@@ -23,7 +23,8 @@ const sessionCols = `s.id, s.project_id, s.title, s.provider, s.account_id, s.pr
 	s.created_at, s.updated_at, s.last_active_at, s.done_at, s.position, s.flag,
 	(SELECT COUNT(*) FROM queued_messages q WHERE q.session_id = s.id),
 	s.schedule_id, s.project_prompt, s.mode_id, s.mode_title, s.summary,
-	s.parent_id, s.anchor_message_id, s.anchor_quote, s.origin_id, p.name, p.path, p.kind, ` + firstPromptCol
+	s.parent_id, s.anchor_message_id, s.anchor_quote, s.origin_id,
+	s.moved_from, s.worktree_offer, p.name, p.path, p.kind, ` + firstPromptCol
 
 func scanSession(sc interface{ Scan(...any) error }) (*Session, error) {
 	var v Session
@@ -32,6 +33,7 @@ func scanSession(sc interface{ Scan(...any) error }) (*Session, error) {
 		&v.CreatedAt, &v.UpdatedAt, &v.LastActiveAt, &v.DoneAt, &v.Position, &v.Flag,
 		&v.QueueCount, &v.ScheduleID, &v.ProjectPrompt, &v.ModeID, &v.ModeTitle, &v.Summary,
 		&v.ParentID, &v.AnchorMessageID, &v.AnchorQuote, &v.OriginID,
+		&v.MovedFrom, &v.WorktreeOffer,
 		&v.ProjectName, &v.ProjectPath, &v.ProjectKind, &v.Prompt)
 	if err != nil {
 		return nil, err
@@ -107,8 +109,20 @@ func (s *Store) ListSessions(f SessionFilter) ([]Session, error) {
 		args = append(args, f.Since, StatusRunning)
 	}
 	if f.ProjectID > 0 {
-		where = append(where, "s.project_id = ?")
-		args = append(args, f.ProjectID)
+		if f.OnlyDone {
+			// A worktree has no page of its own to list what it finished.
+			where = append(where, "s.project_id IN (SELECT id FROM projects WHERE id = ? OR parent_project_id = ?)")
+			args = append(args, f.ProjectID, f.ProjectID)
+		} else if f.Newest {
+			// A new worktree starts tasks the way its project last did.
+			where = append(where, `s.project_id IN (SELECT id FROM projects WHERE
+				CASE parent_project_id WHEN 0 THEN id ELSE parent_project_id END =
+				(SELECT CASE parent_project_id WHEN 0 THEN id ELSE parent_project_id END FROM projects WHERE id = ?))`)
+			args = append(args, f.ProjectID)
+		} else {
+			where = append(where, "s.project_id = ?")
+			args = append(args, f.ProjectID)
+		}
 	}
 	if f.ExcludeDone {
 		where = append(where, "s.done_at = 0")

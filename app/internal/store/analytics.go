@@ -34,7 +34,8 @@ func (s *Store) Analytics(from, to int64) ([]AnalyticsRow, error) {
 		SUM(t.cost_usd > 0), SUM(t.attribution_inferred),
 		SUM(t.estimated_cost_usd), SUM(t.cost_estimate_basis != '')
 		FROM turns t JOIN sessions s ON s.id = t.session_id
-		JOIN projects p ON p.id = s.project_id
+		JOIN projects w ON w.id = s.project_id
+		JOIN projects p ON p.id = CASE w.parent_project_id WHEN 0 THEN w.id ELSE w.parent_project_id END
 		WHERE t.started_at >= ? AND t.started_at < ?
 		GROUP BY t.provider, t.account_id, p.id, s.id, t.model, t.effort
 		ORDER BY t.provider, t.account_id, p.id, s.id, t.model, t.effort`, from, to)

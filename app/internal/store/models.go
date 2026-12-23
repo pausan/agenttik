@@ -60,6 +60,20 @@ type Project struct {
 	// Schedules are the project's open schedules, drawn above its sessions in
 	// the sidebar. Same rule: always encoded, empty included.
 	Schedules []Schedule `json:"schedules"`
+
+	// ParentProjectID is set on a worktree: the project whose repository it
+	// is another checkout of. Its prompt, mode and run mode are the parent's.
+	// See 104-worktrees.md.
+	ParentProjectID int64 `json:"parent_project_id,omitempty"`
+
+	// Worktrees are the worktrees opened under a project, filled by
+	// ListProjects. Branch and Missing are read from disk by the server.
+	Worktrees []Project `json:"worktrees,omitempty"`
+	Branch    string    `json:"branch,omitempty"`
+	Missing   bool      `json:"missing,omitempty"`
+
+	// WorktreeSetup is the command run once in every new worktree.
+	WorktreeSetup string `json:"worktree_setup,omitempty"`
 }
 
 // HiddenProject is the intentionally small row returned to the sidebar's
@@ -172,6 +186,13 @@ type Session struct {
 	// 101-modes.md.
 	ModeID    int64  `json:"mode_id"`
 	ModeTitle string `json:"mode_title,omitempty"`
+
+	// MovedFrom is the folder the provider's conversation last ran in, set
+	// when the task moved to another worktree and cleared by its next turn.
+	// WorktreeOffer is a worktree the task made and could move to. See
+	// 104-worktrees.md.
+	MovedFrom     string `json:"-"`
+	WorktreeOffer string `json:"worktree_offer,omitempty"`
 
 	// Denormalised for list views.
 	ProjectName string `json:"project_name,omitempty"`

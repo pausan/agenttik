@@ -46,7 +46,7 @@ func (s *Store) MoveProjectTo(dst *Store, id int64) (int64, error) {
 		}
 	}
 	var kind string
-	if err = tx.QueryRow(`SELECT kind FROM main.projects WHERE id = ?`, id).Scan(&kind); errors.Is(err, sql.ErrNoRows) {
+	if err = tx.QueryRow(`SELECT kind FROM main.projects WHERE id = ? AND parent_project_id = 0`, id).Scan(&kind); errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	} else if err != nil {
 		return 0, err
@@ -55,9 +55,9 @@ func (s *Store) MoveProjectTo(dst *Store, id int64) (int64, error) {
 		return 0, ErrMoveOrchestrator
 	}
 	var busy bool
-	if err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM main.sessions s WHERE s.project_id = ? AND
+	if err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM main.sessions s WHERE s.project_id IN (`+mainFamily+`) AND
  (s.status = 'running' OR EXISTS (SELECT 1 FROM main.queued_messages q WHERE q.session_id = s.id)))
- OR EXISTS (SELECT 1 FROM main.schedule_runs r JOIN main.schedules j ON j.id = r.schedule_id WHERE j.project_id = ? AND r.status = 'running')`, id, id).Scan(&busy); err != nil {
+ OR EXISTS (SELECT 1 FROM main.schedule_runs r JOIN main.schedules j ON j.id = r.schedule_id WHERE j.project_id IN (`+mainFamily+`) AND r.status = 'running')`, id).Scan(&busy); err != nil {
 		return 0, err
 	}
 	if busy {
@@ -82,14 +82,15 @@ func (s *Store) MoveProjectTo(dst *Store, id int64) (int64, error) {
 	// working and kept as it is. See 101-modes.md.
 	if _, err = tx.Exec(`INSERT INTO destination.modes (title, body, created_at)
  SELECT m.title, m.body, m.created_at FROM main.modes m WHERE m.id IN (`+usedModes+`)
- AND NOT EXISTS (SELECT 1 FROM destination.modes d WHERE d.title = m.title)`, id, id, id); err != nil {
+ AND NOT EXISTS (SELECT 1 FROM destination.modes d WHERE d.title = m.title)`, id); err != nil {
 		return 0, fmt.Errorf("move modes: %w", err)
 	}
-	sessions := `SELECT id FROM main.sessions WHERE project_id = ?`
+	inProject := "project_id IN (" + mainFamily + ")"
+	sessions := `SELECT id FROM main.sessions WHERE ` + inProject
 	filters := map[string]string{
-		"projects": "id = ?", "schedules": "project_id = ?", "sessions": "project_id = ?",
+		"projects": "id IN (" + mainFamily + ")", "schedules": inProject, "sessions": inProject,
 		"turns": "session_id IN (" + sessions + ")", "messages": "session_id IN (" + sessions + ")",
-		"schedule_runs": "schedule_id IN (SELECT id FROM main.schedules WHERE project_id = ?)",
+		"schedule_runs": "schedule_id IN (SELECT id FROM main.schedules WHERE " + inProject + ")",
 	}
 	for _, table := range tables {
 		// Read column names so usage/history additions are preserved automatically.
@@ -112,7 +113,9 @@ func (s *Store) MoveProjectTo(dst *Store, id int64) (int64, error) {
 					values[i] = fmt.Sprintf(`id + %d`, offsets[table])
 				}
 			case "project_id":
-				values[i] = fmt.Sprint(projectID)
+				values[i] = fmt.Sprintf(`project_id + %d`, offsets["projects"])
+			case "parent_project_id":
+				values[i] = fmt.Sprintf(`CASE parent_project_id WHEN 0 THEN 0 ELSE parent_project_id + %d END`, offsets["projects"])
 			case "schedule_id":
 				values[i] = fmt.Sprintf(`CASE WHEN schedule_id = 0 THEN 0 ELSE schedule_id + %d END`, offsets["schedules"])
 			case "turn_id":
@@ -156,7 +159,7 @@ func (s *Store) MoveProjectTo(dst *Store, id int64) (int64, error) {
 	if err = copyProjectFiles(tx, s.dir, dst.dir, id, projectID, &created); err != nil {
 		return 0, err
 	}
-	if _, err = tx.Exec(`DELETE FROM main.projects WHERE id = ?`, id); err != nil {
+	if _, err = tx.Exec(`DELETE FROM main.projects WHERE id = ?1 OR parent_project_id = ?1`, id); err != nil {
 		return 0, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -167,19 +170,22 @@ func (s *Store) MoveProjectTo(dst *Store, id int64) (int64, error) {
 }
 
 // usedModes is every mode a project, its tasks or its schedules name.
-const usedModes = `SELECT mode_id FROM main.projects WHERE id = ?
- UNION SELECT mode_id FROM main.sessions WHERE project_id = ?
- UNION SELECT mode_id FROM main.schedules WHERE project_id = ?`
+const usedModes = `SELECT mode_id FROM main.projects WHERE id = ?1
+ UNION SELECT mode_id FROM main.sessions WHERE project_id IN (` + mainFamily + `)
+ UNION SELECT mode_id FROM main.schedules WHERE project_id IN (` + mainFamily + `)`
+
+// mainFamily is a project and its worktrees, named by the first parameter.
+const mainFamily = `SELECT id FROM main.projects WHERE id = ?1 OR parent_project_id = ?1`
 
 var movedAttachment = regexp.MustCompile(`/api/attachments/([a-f0-9]{64}\.(?:png|jpg|gif|webp))`)
 
 func copyProjectFiles(tx *sql.Tx, source, destination string, id, projectID int64, created *[]string) error {
 	paths := map[string]string{}
-	rows, err := tx.Query(`SELECT content FROM main.messages WHERE session_id IN (SELECT id FROM main.sessions WHERE project_id = ?)
- UNION ALL SELECT prompt FROM main.schedules WHERE project_id = ?
- UNION ALL SELECT prompt FROM main.projects WHERE id = ?
- UNION ALL SELECT project_prompt FROM main.sessions WHERE project_id = ?
- UNION ALL SELECT body FROM main.modes WHERE id IN (`+usedModes+`)`, id, id, id, id, id, id, id)
+	rows, err := tx.Query(`SELECT content FROM main.messages WHERE session_id IN (SELECT id FROM main.sessions WHERE project_id IN (`+mainFamily+`))
+ UNION ALL SELECT prompt FROM main.schedules WHERE project_id IN (`+mainFamily+`)
+ UNION ALL SELECT prompt FROM main.projects WHERE id = ?1
+ UNION ALL SELECT project_prompt FROM main.sessions WHERE project_id IN (`+mainFamily+`)
+ UNION ALL SELECT body FROM main.modes WHERE id IN (`+usedModes+`)`, id)
 	if err != nil {
 		return err
 	}
@@ -199,7 +205,7 @@ func copyProjectFiles(tx *sql.Tx, source, destination string, id, projectID int6
 	if err != nil {
 		return err
 	}
-	rows, err = tx.Query(`SELECT provider, provider_session_id FROM main.sessions WHERE project_id = ? AND account_id = 0 AND provider_session_id LIKE 'direct-%'`, id)
+	rows, err = tx.Query(`SELECT provider, provider_session_id FROM main.sessions WHERE project_id IN (`+mainFamily+`) AND account_id = 0 AND provider_session_id LIKE 'direct-%'`, id)
 	if err != nil {
 		return err
 	}
@@ -227,7 +233,8 @@ func copyProjectFiles(tx *sql.Tx, source, destination string, id, projectID int6
 		if relative != target {
 			oldThread := strings.TrimSuffix(filepath.Base(relative), ".json")
 			newThread := strings.TrimSuffix(filepath.Base(target), ".json")
-			if _, err = tx.Exec(`UPDATE destination.sessions SET provider_session_id = ? WHERE project_id = ? AND provider_session_id = ?`, newThread, projectID, oldThread); err != nil {
+			if _, err = tx.Exec(`UPDATE destination.sessions SET provider_session_id = ? WHERE project_id IN
+ (SELECT id FROM destination.projects WHERE id = ? OR parent_project_id = ?) AND provider_session_id = ?`, newThread, projectID, projectID, oldThread); err != nil {
 				return err
 			}
 		}

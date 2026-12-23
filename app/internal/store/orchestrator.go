@@ -122,9 +122,9 @@ func (s *Store) ResetOrchestratorPrompt() error {
 func (s *Store) HasProjectWork(id int64) (bool, error) {
 	var busy bool
 	err := s.db.QueryRow(`SELECT
-		EXISTS (SELECT 1 FROM sessions s WHERE s.project_id = ? AND
+		EXISTS (SELECT 1 FROM sessions s WHERE s.project_id IN (`+projectFamily+`) AND
 		  (s.status = 'running' OR EXISTS (SELECT 1 FROM queued_messages q WHERE q.session_id = s.id)))
 		OR EXISTS (SELECT 1 FROM schedule_runs r JOIN schedules j ON j.id = r.schedule_id
-		  WHERE j.project_id = ? AND r.status = 'running')`, id, id).Scan(&busy)
+		  WHERE j.project_id IN (`+projectFamily+`) AND r.status = 'running')`, id).Scan(&busy)
 	return busy, err
 }

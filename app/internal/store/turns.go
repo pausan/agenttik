@@ -180,7 +180,7 @@ func (s *Store) LatestRateLimits(provider string, accountID int64) (string, int6
 // running turn counts with its elapsed time so far.
 func (s *Store) ProjectStats(projectID int64) (*ProjectStats, error) {
 	st, err := s.scanStats(
-		`WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)`, projectID)
+		`WHERE session_id IN (SELECT id FROM sessions WHERE project_id IN (`+projectFamily+`))`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("project stats %d: %w", projectID, err)
 	}
@@ -188,7 +188,7 @@ func (s *Store) ProjectStats(projectID int64) (*ProjectStats, error) {
 	var last sql.NullInt64
 	err = s.db.QueryRow(
 		`SELECT COALESCE(SUM(parent_id = ''),0), COALESCE(SUM(status = ?),0), MAX(last_active_at)
-		 FROM sessions WHERE project_id = ?`, StatusRunning, projectID).
+		 FROM sessions WHERE project_id IN (SELECT id FROM projects WHERE id = ? OR parent_project_id = ?)`, StatusRunning, projectID, projectID).
 		Scan(&ps.Sessions, &ps.Running, &last)
 	if err != nil {
 		return nil, fmt.Errorf("project stats %d: %w", projectID, err)
@@ -205,13 +205,13 @@ func (s *Store) ProjectDailyMetrics(projectID int64) ([]DailyMetric, error) {
 		`SELECT day, SUM(sessions), SUM(duration_ms) FROM (
 			SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day,
 			       COUNT(*) AS sessions, 0 AS duration_ms
-			FROM sessions WHERE project_id = ? GROUP BY day
+			FROM sessions WHERE project_id IN (`+projectFamily+`) GROUP BY day
 			UNION ALL
 			SELECT strftime('%Y-%m-%d', t.started_at / 1000, 'unixepoch') AS day,
 			       0 AS sessions, SUM(COALESCE(t.ended_at, ?) - t.started_at) AS duration_ms
 			FROM turns t JOIN sessions s ON s.id = t.session_id
-			WHERE s.project_id = ? GROUP BY day
-		) GROUP BY day ORDER BY day`, projectID, nowMillis(), projectID)
+			WHERE s.project_id IN (`+projectFamily+`) GROUP BY day
+		) GROUP BY day ORDER BY day`, projectID, nowMillis())
 	if err != nil {
 		return nil, fmt.Errorf("project daily metrics %d: %w", projectID, err)
 	}

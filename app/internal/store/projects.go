@@ -34,7 +34,7 @@ func (s *Store) CreateProject(name, path string) (*Project, error) {
 		      ELSE COALESCE(MIN(position), 0) - 1 END FROM projects))`,
 		p.Name, p.Path, p.CreatedAt)
 	if pathTaken(err) {
-		return nil, ErrPathInUse
+		return s.promoteWorktree(name, path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("create project: %w", err)
@@ -48,10 +48,13 @@ func (s *Store) GetProject(id int64) (*Project, error) {
 	// Both lists are always arrays, never null, so the UI iterates without a guard.
 	p.RecentSessions, p.Schedules = []SessionRef{}, []Schedule{}
 	err := s.db.QueryRow(
-		`SELECT id, name, path, created_at, position, archived_at, hidden_at, hidden_position, prompt, mode_id, kind, run_mode, queue_paused
-		 FROM projects WHERE id = ?`, id).
+		`SELECT p.id, p.name, p.path, p.created_at, p.position, p.archived_at, p.hidden_at, p.hidden_position,
+		        o.prompt, o.mode_id, p.kind, o.run_mode, p.queue_paused, p.parent_project_id, o.worktree_setup
+		 FROM projects p JOIN projects o ON o.id = `+optionsOwner+`
+		 WHERE p.id = ?`, id).
 		Scan(&p.ID, &p.Name, &p.Path, &p.CreatedAt, &p.Position, &p.ArchivedAt,
-			&p.HiddenAt, &p.HiddenPosition, &p.Prompt, &p.ModeID, &p.Kind, &p.RunMode, &p.QueuePaused)
+			&p.HiddenAt, &p.HiddenPosition, &p.Prompt, &p.ModeID, &p.Kind, &p.RunMode, &p.QueuePaused,
+			&p.ParentProjectID, &p.WorktreeSetup)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -94,7 +97,7 @@ func (s *Store) SetProjectPath(id int64, path string) error {
 // keep the copy they were opened with, so this only reaches the next one.
 // Empty turns the injection off. See 047-project-prompt.md.
 func (s *Store) SetProjectPrompt(id int64, prompt string) error {
-	res, err := s.db.Exec(`UPDATE projects SET prompt = ? WHERE id = ?`, prompt, id)
+	res, err := s.db.Exec(`UPDATE projects SET prompt = ? WHERE id = `+optionsOf, prompt, id)
 	if err != nil {
 		return fmt.Errorf("update project %d prompt: %w", id, err)
 	}
@@ -111,7 +114,7 @@ func (s *Store) SetProjectRunMode(id int64, mode string) error {
 	if !ValidRunMode(mode) {
 		return fmt.Errorf("unknown run mode %q", mode)
 	}
-	res, err := s.db.Exec(`UPDATE projects SET run_mode = ? WHERE id = ?`, mode, id)
+	res, err := s.db.Exec(`UPDATE projects SET run_mode = ? WHERE id = `+optionsOf, mode, id)
 	if err != nil {
 		return fmt.Errorf("update project %d run mode: %w", id, err)
 	}
@@ -140,8 +143,9 @@ func (s *Store) SetProjectArchived(id int64, archived bool) error {
 		// a later archive restore from silently returning to the hidden menu.
 		query += `, hidden_at = 0, hidden_position = 0`
 	}
-	query += ` WHERE id = ?`
-	res, err := s.db.Exec(query, at, id)
+	// Its worktrees are drawn under it, so they go and come back with it.
+	query += ` WHERE id = ? OR parent_project_id = ?`
+	res, err := s.db.Exec(query, at, id, id)
 	if err != nil {
 		return fmt.Errorf("archive project %d: %w", id, err)
 	}
@@ -156,7 +160,7 @@ func (s *Store) SetProjectArchived(id int64, archived bool) error {
 // reinsert a row without a concurrent reorder changing the index underneath.
 func orderedVisibleProjectIDs(tx *sql.Tx) ([]int64, error) {
 	rows, err := tx.Query(`SELECT id FROM projects
-		WHERE archived_at = 0 AND hidden_at = 0
+		WHERE archived_at = 0 AND hidden_at = 0 AND parent_project_id = 0
 		ORDER BY (kind = 'orchestrator') DESC, position, name`)
 	if err != nil {
 		return nil, fmt.Errorf("list visible project order: %w", err)
@@ -296,7 +300,7 @@ func (s *Store) DeleteProject(id int64) error {
 	if err != nil {
 		return fmt.Errorf("save orchestrator options: %w", err)
 	}
-	res, err := tx.Exec(`DELETE FROM projects WHERE id = ?`, id)
+	res, err := tx.Exec(`DELETE FROM projects WHERE id = ? OR parent_project_id = ?`, id, id)
 	if err != nil {
 		return fmt.Errorf("delete project %d: %w", id, err)
 	}
@@ -310,8 +314,8 @@ func (s *Store) DeleteProject(id int64) error {
 // titles attached. Archived and hidden ones have separate list methods.
 func (s *Store) ListProjects() ([]Project, error) {
 	rows, err := s.db.Query(
-		`SELECT id, name, path, created_at, position, prompt, mode_id, kind, run_mode, queue_paused FROM projects
-		 WHERE archived_at = 0 AND hidden_at = 0
+		`SELECT id, name, path, created_at, position, prompt, mode_id, kind, run_mode, queue_paused, worktree_setup FROM projects
+		 WHERE archived_at = 0 AND hidden_at = 0 AND parent_project_id = 0
 		 ORDER BY (kind = 'orchestrator') DESC, position, name`)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)
@@ -321,7 +325,7 @@ func (s *Store) ListProjects() ([]Project, error) {
 	projects := []Project{}
 	for rows.Next() {
 		var p Project
-		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &p.CreatedAt, &p.Position, &p.Prompt, &p.ModeID, &p.Kind, &p.RunMode, &p.QueuePaused); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &p.CreatedAt, &p.Position, &p.Prompt, &p.ModeID, &p.Kind, &p.RunMode, &p.QueuePaused, &p.WorktreeSetup); err != nil {
 			return nil, fmt.Errorf("list projects: %w", err)
 		}
 		projects = append(projects, p)
@@ -330,21 +334,40 @@ func (s *Store) ListProjects() ([]Project, error) {
 		return nil, fmt.Errorf("list projects: %w", err)
 	}
 
+	worktrees, err := s.openWorktrees()
+	if err != nil {
+		return nil, err
+	}
 	for i := range projects {
-		refs, err := s.recentSessions(projects[i].ID, 0)
-		if err != nil {
+		p := &projects[i]
+		p.Worktrees = worktrees[p.ID]
+		if err := s.fillTasks(p); err != nil {
 			return nil, err
 		}
-		projects[i].RecentSessions = refs
-		// The sidebar draws schedules above sessions, so they travel with the
-		// project rather than costing a request per project.
-		schedules, err := s.ListSchedules(ScheduleFilter{ProjectID: projects[i].ID, ExcludeDone: true})
-		if err != nil {
-			return nil, err
+		for j := range p.Worktrees {
+			w := &p.Worktrees[j]
+			w.Prompt, w.ModeID, w.RunMode = p.Prompt, p.ModeID, p.RunMode
+			if err := s.fillTasks(w); err != nil {
+				return nil, err
+			}
 		}
-		projects[i].Schedules = schedules
 	}
 	return projects, nil
+}
+
+// fillTasks attaches what the sidebar draws under a project: its open tasks,
+// and its schedules above them, rather than costing a request per project.
+func (s *Store) fillTasks(p *Project) error {
+	refs, err := s.recentSessions(p.ID, 0)
+	if err != nil {
+		return err
+	}
+	schedules, err := s.ListSchedules(ScheduleFilter{ProjectID: p.ID, ExcludeDone: true})
+	if err != nil {
+		return err
+	}
+	p.RecentSessions, p.Schedules = refs, schedules
+	return nil
 }
 
 // ArchivedProjects lists what has been put away, most recently archived
@@ -354,7 +377,7 @@ func (s *Store) ListProjects() ([]Project, error) {
 func (s *Store) ArchivedProjects() ([]Project, error) {
 	rows, err := s.db.Query(
 		`SELECT id, name, path, created_at, position, archived_at, kind FROM projects
-		 WHERE archived_at <> 0 ORDER BY archived_at DESC`)
+		 WHERE archived_at <> 0 AND parent_project_id = 0 ORDER BY archived_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("list archived projects: %w", err)
 	}
@@ -376,7 +399,7 @@ func (s *Store) ArchivedProjects() ([]Project, error) {
 // names and the ids used to restore them.
 func (s *Store) HiddenProjects() ([]HiddenProject, error) {
 	rows, err := s.db.Query(`SELECT id, name FROM projects
-		WHERE archived_at = 0 AND hidden_at <> 0
+		WHERE archived_at = 0 AND hidden_at <> 0 AND parent_project_id = 0
 		ORDER BY hidden_at DESC, name`)
 	if err != nil {
 		return nil, fmt.Errorf("list hidden projects: %w", err)

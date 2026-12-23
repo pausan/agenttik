@@ -30,10 +30,10 @@ function setup(t, count = 4, role) {
   };
   const rows = Array.from({ length: count }, (_, i) => row(i));
   const previews = [];
-  const start = (from, drop = () => {}, preview = from) => beginDrag({
+  const start = (from, drop = () => {}, preview = from, into) => beginDrag({
     currentTarget: from, clientX: 5, clientY: from.getBoundingClientRect().top + 5,
     dataTransfer: { setData() {}, setDragImage(...args) { previews.push(args); } },
-  }, drop, preview);
+  }, drop, { preview, into });
   const at = (position) => role === "tab" ? { clientX: position, clientY: 500 } : { clientX: 900, clientY: position };
   const fire = (type, position) => {
     const event = Object.assign(new Event(type, { cancelable: true }), at(position));
@@ -160,4 +160,47 @@ test("cancellation and new drags clear the marker", (t) => {
   assert.deepEqual(marked(), []);
   assert.equal(fire("dragover", 155).defaultPrevented, false);
   assert.deepEqual(drops, []);
+});
+
+test("a row can be dropped into another worktree of its project", (t) => {
+  const { document, rows, start, marked } = setup(t);
+  const zone = (worktree, worktreeOf, inside = []) => ({
+    dataset: { worktree, worktreeOf },
+    contains: (row) => inside.includes(row),
+    removeAttribute() { delete this.dataset.dropInto; },
+  });
+  const home = zone("1", "1", rows);
+  const other = zone("2", "1");
+  const stranger = zone("9", "8");
+  for (const row of rows) {
+    const closest = row.closest;
+    row.closest = (selector) => selector === "[data-worktree]" ? home : closest.call(row);
+  }
+  const over = (type, at) => {
+    const event = Object.assign(new Event(type, { cancelable: true }), { clientX: 5, clientY: 95 });
+    Object.defineProperty(event, "target", { value: { closest: () => at } });
+    document.dispatchEvent(event);
+  };
+  const drops = [];
+  const moves = [];
+  const begin = (into) => start(rows[0], (...args) => drops.push(args), rows[0], into);
+
+  begin((id) => moves.push(id));
+  over("dragover", other);
+  assert.equal(other.dataset.dropInto, "");
+  assert.deepEqual(marked(), []);
+  for (const at of [home, stranger]) {
+    over("dragover", at);
+    assert.equal(other.dataset.dropInto, undefined);
+    assert.deepEqual(marked(), [[2, "before"]]);
+  }
+  over("dragover", other);
+  assert.deepEqual(marked(), []);
+  over("drop", other);
+  assert.equal(other.dataset.dropInto, undefined);
+  assert.deepEqual([moves, drops], [[2], []]);
+
+  begin(undefined); // a running task only takes a place in its own list
+  over("drop", other);
+  assert.deepEqual([moves, drops], [[2], [[0, 1, 2, false]]]);
 });

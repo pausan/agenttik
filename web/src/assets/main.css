@@ -67,6 +67,9 @@ button[draggable="true"]:active { cursor: grabbing; }
 }
 [role="tab"][data-drop-position="after"]::after { left: auto; right: 0; }
 
+/* A worktree a dragged task would move into. */
+[data-drop-into] { outline: 2px solid var(--ui-primary); outline-offset: -2px; }
+
 /* Contain pane resize handles and scrollbars below the portalled UI. */
 .app-shell { isolation: isolate; }
 

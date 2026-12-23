@@ -74,7 +74,7 @@ function endDrag() {
 function startDrag(event, star) {
   if (props.filter) return event.preventDefault();
   dragging.value = star;
-  beginDrag(event, moveFavourite, event.currentTarget.parentElement);
+  beginDrag(event, moveFavourite, { preview: event.currentTarget.parentElement });
 }
 
 async function moveFavourite(index, to) {

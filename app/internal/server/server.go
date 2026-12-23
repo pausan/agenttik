@@ -342,6 +342,10 @@ func (s *Server) routes() {
 	api.Get("/projects/:id/video-info", s.projectVideoInfo)
 	api.Get("/projects/:id/terminals", s.listTerminals)
 	api.Post("/projects/:id/terminals", s.openTerminalTab)
+	api.Get("/projects/:id/worktrees", s.listWorktrees)
+	api.Post("/projects/:id/worktrees", s.openWorktree)
+	api.Delete("/projects/:id/worktrees", s.removeWorktree)
+	api.Post("/projects/:id/move-task", s.moveTask)
 	api.Post("/projects/:id/sessions/order", s.reorderSessions)
 	api.Post("/projects/:id/schedules/order", s.reorderSchedules)
 
@@ -568,7 +572,7 @@ func errorHandler(c *fiber.Ctx, err error) error {
 		code = fiber.StatusConflict
 	case errors.Is(err, runner.ErrApprovalGone):
 		code = fiber.StatusConflict
-	case errors.Is(err, runner.ErrBadReply):
+	case errors.Is(err, runner.ErrBadReply), errors.Is(err, runner.ErrOtherProject):
 		code = fiber.StatusBadRequest
 	case errors.Is(err, runner.ErrUnknownAccount), errors.Is(err, runner.ErrAccountSignedOut):
 		// Not a server fault: the task names a subscription that has been

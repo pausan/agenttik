@@ -19,7 +19,7 @@ import (
 func TestWatchFilter(t *testing.T) {
 	root := filepath.Join("/repo")
 	skip := func(path string) bool { return filepath.Base(path) == "node_modules" }
-	interesting := watchFilter(root, skip)
+	interesting := watchFilter(filepath.Join(root, ".git"), skip)
 
 	index := filepath.Join(root, ".git", "index")
 	source := filepath.Join(root, "main.go")

@@ -13,6 +13,7 @@ import (
 
 	"github.com/pausan/agenttik/app/internal/agent"
 	"github.com/pausan/agenttik/app/internal/runner"
+	"github.com/pausan/agenttik/app/internal/worktrees"
 )
 
 const (
@@ -102,9 +103,14 @@ func (w *watchers) run(projectID int64, root string, stop <-chan struct{}) {
 	tree.add(root)
 	// Git's own directory is watched one level deep. Staging, committing and
 	// switching branches move the index or HEAD, which changes what the
-	// Changed pane says without any file in the working tree moving.
-	_ = fsw.Add(filepath.Join(root, ".git"))
-	interesting := watchFilter(root, tree.skip)
+	// Changed pane says without any file in the working tree moving. A linked
+	// worktree keeps its own inside the main checkout's.
+	gitDir := worktrees.GitDir(root)
+	if gitDir == "" {
+		gitDir = filepath.Join(root, ".git")
+	}
+	_ = fsw.Add(gitDir)
+	interesting := watchFilter(gitDir, tree.skip)
 
 	// A nil channel blocks forever, which is what waiting for the first
 	// change should do.
@@ -164,8 +170,7 @@ func (w *watchers) run(projectID int64, root string, stop <-chan struct{}) {
 // its own entries are exactly what tells us that a commit or a staging has
 // changed what the Changed pane should say. The lock file git holds while it
 // writes is left out — the index it then writes is the event that matters.
-func watchFilter(root string, skip func(path string) bool) func(ev fsnotify.Event) bool {
-	gitDir := filepath.Join(root, ".git")
+func watchFilter(gitDir string, skip func(path string) bool) func(ev fsnotify.Event) bool {
 	return func(ev fsnotify.Event) bool {
 		if filepath.Dir(ev.Name) == gitDir {
 			// Every `git status` refreshes the index's stat cache, which

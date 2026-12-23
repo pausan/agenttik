@@ -42,17 +42,27 @@ func (s *Server) streamAll(c *fiber.Ctx) error {
 		}
 		topics = append(topics, runner.ProjectTopic(n))
 	}
-	// `watch` is the project the window is showing. Its working tree is
-	// followed for as long as this stream is open, so the tree and the changed
-	// list keep up with an editor or a git command outside agenttik.
-	release := func() {}
-	if id := strings.TrimSpace(c.Query("watch")); id != "" {
+	// `watch` is the project the window is showing, and the worktree it looks
+	// at beside it. Their working trees are followed for as long as this stream
+	// is open, so the tree and the changed list keep up with an editor or a git
+	// command outside agenttik.
+	var watched []int64
+	for _, id := range splitList(c.Query("watch")) {
 		n, err := strconv.ParseInt(id, 10, 64)
 		if err != nil {
 			return badRequest("invalid project id %q", id)
 		}
 		topics = append(topics, runner.FilesTopic(n))
-		release = s.watchProject(n)
+		watched = append(watched, n)
+	}
+	var releases []func()
+	for _, n := range watched {
+		releases = append(releases, s.watchProject(n))
+	}
+	release := func() {
+		for _, release := range releases {
+			release()
+		}
 	}
 	// Unknown ids are not an error: a session deleted in another window would
 	// otherwise break the whole stream. They simply never fire.

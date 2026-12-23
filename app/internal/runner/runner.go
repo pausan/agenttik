@@ -626,11 +626,16 @@ func (r *Runner) keepRefused(queued store.QueuedMessage, stored int64) error {
 	return nil
 }
 
-// WithIdleProject prevents new turns and clock fires while project data moves.
+// WithIdleProject prevents new turns and clock fires while a project's data,
+// its worktrees' included, moves.
 func (r *Runner) WithIdleProject(id int64, move func() error) error {
 	r.transfer.Lock()
 	defer r.transfer.Unlock()
-	if r.projectBusy(id) {
+	family, err := r.store.FamilyIDs(id)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(family, r.projectBusy) {
 		return ErrBusy
 	}
 	return move()

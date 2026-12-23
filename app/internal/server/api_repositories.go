@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 
 	"github.com/gofiber/fiber/v2"
+
+	"github.com/pausan/agenttik/app/internal/worktrees"
 )
 
 // Walk once per workspace refresh, skipping dependency folders and Git internals.
@@ -19,6 +21,11 @@ func repositoriesIn(root string) ([]string, error) {
 			return nil
 		}
 		if path != root && skipDirs[entry.Name()] {
+			return filepath.SkipDir
+		}
+		// Another worktree of the project's own repository is not a second
+		// repository. See specs/104-worktrees.md.
+		if path != root && worktrees.Same(root, path) {
 			return filepath.SkipDir
 		}
 		if isGitRepo(path) {

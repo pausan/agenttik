@@ -7,6 +7,7 @@ package worktrees
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -65,6 +66,26 @@ func Branch(root string) string {
 		return strings.TrimPrefix(ref, "refs/heads/")
 	}
 	return head[:min(len(head), 7)]
+}
+
+// Same reports whether two folders are checkouts of one repository.
+func Same(a, b string) bool {
+	dirA, dirB := GitDir(a), GitDir(b)
+	return dirA != "" && dirB != "" && commonDir(dirA) == commonDir(dirB)
+}
+
+// Others lists the folders of root's repository besides root itself: its main
+// checkout and what Linked answers.
+func Others(root string) []string {
+	dir := GitDir(root)
+	if dir == "" {
+		return nil
+	}
+	all := Linked(root)
+	if common := commonDir(dir); common != dir && filepath.Base(common) == ".git" {
+		all = append([]string{filepath.Dir(common)}, all...)
+	}
+	return slices.DeleteFunc(all, func(path string) bool { return GitDir(path) == dir })
 }
 
 // Linked lists the folders of the linked worktrees of root's repository that

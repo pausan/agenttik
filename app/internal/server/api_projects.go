@@ -10,6 +10,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 
 	"github.com/pausan/agenttik/app/internal/store"
+	"github.com/pausan/agenttik/app/internal/worktrees"
 )
 
 // listProjects serves the sidebar's visible projects, or — with
@@ -30,15 +31,33 @@ func (s *Server) listProjects(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	for _, p := range projects {
-		for i := range p.RecentSessions {
-			ref := &p.RecentSessions[i]
-			if ref.Status == store.StatusRunning {
-				ref.BackgroundTasks, ref.AcceptsPrompts = s.runner.BackgroundWork(ref.ID)
-			}
+	for i := range projects {
+		p := &projects[i]
+		s.fillBackgroundWork(p.RecentSessions)
+		if p.ArchivedAt != 0 {
+			continue
+		}
+		p.WorktreeCount = len(worktrees.Others(p.Path))
+		if len(p.Worktrees) == 0 {
+			continue
+		}
+		p.Branch = worktrees.Branch(p.Path)
+		for j := range p.Worktrees {
+			w := &p.Worktrees[j]
+			s.fillBackgroundWork(w.RecentSessions)
+			w.Branch = worktrees.Branch(w.Path)
+			w.Missing = w.Branch == ""
 		}
 	}
 	return c.JSON(projects)
+}
+
+func (s *Server) fillBackgroundWork(refs []store.SessionRef) {
+	for i := range refs {
+		if ref := &refs[i]; ref.Status == store.StatusRunning {
+			ref.BackgroundTasks, ref.AcceptsPrompts = s.runner.BackgroundWork(ref.ID)
+		}
+	}
 }
 
 func (s *Server) createProject(c *fiber.Ctx) error {
@@ -143,6 +162,13 @@ func (s *Server) updateProject(c *fiber.Ctx) error {
 	if name == "" && path == "" && body.Prompt == nil && body.ModeID == nil && body.RunMode == "" && body.Archived == nil && body.Hidden == nil && body.QueuePaused == nil {
 		return badRequest("name, path, prompt, mode_id, run_mode, archived, hidden or queue_paused is required")
 	}
+	if name != "" || path != "" || body.Archived != nil || body.Hidden != nil {
+		if p, err := s.store.GetProject(id); err != nil {
+			return err
+		} else if p.ParentProjectID != 0 {
+			return badRequest("a worktree is named, moved and put away with its project")
+		}
+	}
 	if body.ModeID != nil {
 		if err := s.checkMode(*body.ModeID, false); err != nil {
 			return err
@@ -218,26 +244,34 @@ func (s *Server) deleteProject(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.store.GetProject(id); err != nil {
+	if p, err := s.store.GetProject(id); err != nil {
+		return err
+	} else if p.ParentProjectID != 0 {
+		return badRequest("remove the worktree from its project instead")
+	}
+	family, err := s.store.FamilyIDs(id)
+	if err != nil {
 		return err
 	}
 	// Deleting a project follows task deletion: stop its processes and clear
 	// queues before removing their rows, so no work is left running unseen.
-	sessions, err := s.store.ListSessions(store.SessionFilter{ProjectID: id})
-	if err != nil {
-		return err
+	for _, member := range family {
+		sessions, err := s.store.ListSessions(store.SessionFilter{ProjectID: member})
+		if err != nil {
+			return err
+		}
+		// Removing a held retry normally releases the queue. Keep it paused
+		// while stopping its tasks so deletion cannot start another one.
+		if err := s.runner.SetProjectQueuePaused(member, true); err != nil {
+			return err
+		}
+		for _, session := range sessions {
+			s.runner.Stop(session.ID)
+		}
+		// Its terminals go the same way, and for the same reason: a shell in a
+		// folder no project points at any more has nothing left to show it.
+		s.terminals.CloseProject(member)
 	}
-	// Removing a held retry normally releases the queue. Keep it paused while
-	// stopping this project's tasks so deletion cannot start another one.
-	if err := s.runner.SetProjectQueuePaused(id, true); err != nil {
-		return err
-	}
-	for _, session := range sessions {
-		s.runner.Stop(session.ID)
-	}
-	// Its terminals go the same way, and for the same reason: a shell sitting
-	// in a folder no project points at any more has nothing left to show it.
-	s.terminals.CloseProject(id)
 	if err := s.store.DeleteProject(id); err != nil {
 		return err
 	}

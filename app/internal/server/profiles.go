@@ -479,6 +479,10 @@ func (s *Server) moveProjectProfile(c *fiber.Ctx) error {
 	if err != nil || id <= 0 {
 		return badRequest("invalid project id")
 	}
+	family, err := source.store.FamilyIDs(id)
+	if err != nil {
+		return err
+	}
 	var movedID int64
 	err = source.runner.WithIdleProject(id, func() error {
 		var err error
@@ -491,7 +495,9 @@ func (s *Server) moveProjectProfile(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	source.terminals.CloseProject(id)
+	for _, member := range family {
+		source.terminals.CloseProject(member)
+	}
 	source.projectsChanged()
 	destination.projectsChanged()
 	return c.JSON(fiber.Map{"id": movedID, "profile_id": destinationID})

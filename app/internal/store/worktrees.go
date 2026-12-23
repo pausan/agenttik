@@ -214,3 +214,12 @@ func (s *Store) SetWorktreeSetup(id int64, command string) error {
 	}
 	return nil
 }
+
+// HasOpenTasks reports whether a project or worktree has tasks or jobs that
+// are not archived.
+func (s *Store) HasOpenTasks(id int64) (bool, error) {
+	var open bool
+	err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM sessions WHERE project_id = ?1 AND done_at = 0 AND parent_id = '')
+		OR EXISTS (SELECT 1 FROM schedules WHERE project_id = ?1 AND done_at = 0)`, id).Scan(&open)
+	return open, err
+}

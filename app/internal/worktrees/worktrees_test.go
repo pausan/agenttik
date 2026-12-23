@@ -43,6 +43,15 @@ func TestReadsWorktreesFromDisk(t *testing.T) {
 	if got := Branch(inside); len(got) != 7 {
 		t.Fatalf("detached is on %q", got)
 	}
+	if got := Others(main); len(got) != 2 {
+		t.Fatalf("others from main: %v", got)
+	}
+	if got := Others(fix); len(got) != 2 || got[0] != main || got[1] != inside {
+		t.Fatalf("others from fix: %v", got)
+	}
+	if !Same(main, inside) || Same(main, base) {
+		t.Fatal("repositories told apart wrongly")
+	}
 	git(t, main, "worktree", "lock", inside)
 	if got := Linked(main); !slices.Equal(got, []string{fix}) {
 		t.Fatalf("with one locked: %v", got)

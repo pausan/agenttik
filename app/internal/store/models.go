@@ -67,10 +67,13 @@ type Project struct {
 	ParentProjectID int64 `json:"parent_project_id,omitempty"`
 
 	// Worktrees are the worktrees opened under a project, filled by
-	// ListProjects. Branch and Missing are read from disk by the server.
-	Worktrees []Project `json:"worktrees,omitempty"`
-	Branch    string    `json:"branch,omitempty"`
-	Missing   bool      `json:"missing,omitempty"`
+	// ListProjects. The rest is read from disk by the server: how many other
+	// folders the repository has, opened or not, and for a project with
+	// worktrees and each of them, the branch and whether the folder is gone.
+	Worktrees     []Project `json:"worktrees,omitempty"`
+	WorktreeCount int       `json:"worktree_count,omitempty"`
+	Branch        string    `json:"branch,omitempty"`
+	Missing       bool      `json:"missing,omitempty"`
 
 	// WorktreeSetup is the command run once in every new worktree.
 	WorktreeSetup string `json:"worktree_setup,omitempty"`

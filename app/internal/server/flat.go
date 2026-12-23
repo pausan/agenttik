@@ -616,7 +616,7 @@ func (s *Server) flatWalk(v any, src flatSource, shape flatShape, top bool) any 
 	case map[string]any:
 		for k, val := range x {
 			switch k {
-			case "project_id", "schedule_id":
+			case "project_id", "schedule_id", "parent_project_id":
 				x[k] = flatEncodeValue(src, val)
 				continue
 			case "session_id", "parent_id", "origin_id", "thread_id":
@@ -634,6 +634,11 @@ func (s *Server) flatWalk(v any, src flatSource, shape flatShape, top bool) any 
 					s.flatLearn(src, val)
 				}
 				continue
+			case "worktrees":
+				if top && shape == flatProjectsShape {
+					x[k] = s.flatWalk(val, src, flatProjectsShape, true)
+					continue
+				}
 			case "schedules":
 				if top && shape == flatProjectsShape {
 					x[k] = s.flatWalk(val, src, flatSchedulesShape, true)

@@ -48,9 +48,9 @@ func (s *Server) flatStream(c *fiber.Ctx, sources []flatSource, req flatRequest)
 			add(src.key(), "projects", strconv.FormatInt(id, 10))
 		}
 	}
-	if raw := strings.TrimSpace(req.query.Get("watch")); raw != "" {
+	for _, raw := range splitList(req.query.Get("watch")) {
 		if src, id, err := flatDecode(sources, raw); err == nil {
-			queries[src.key()].Set("watch", strconv.FormatInt(id, 10))
+			add(src.key(), "watch", strconv.FormatInt(id, 10))
 		}
 	}
 

@@ -231,9 +231,16 @@ func (s *Server) updateSession(c *fiber.Ctx) error {
 		Done       *bool   `json:"done"`
 		Flag       *string `json:"flag"`
 		ModeID     *int64  `json:"mode_id"`
+		// WorktreeOffer can only be turned down: the runner makes them.
+		WorktreeOffer *string `json:"worktree_offer"`
 	}
 	if err := c.BodyParser(&body); err != nil {
 		return badRequest("invalid body: %v", err)
+	}
+	if body.WorktreeOffer != nil && *body.WorktreeOffer == "" {
+		if err := s.store.SetWorktreeOffer(id, ""); err != nil {
+			return err
+		}
 	}
 	if body.ModeID != nil {
 		if err := s.checkMode(*body.ModeID, true); err != nil {
